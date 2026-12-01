@@ -66,6 +66,7 @@ class FakeConductor:
         self.ensemble_config = ensemble_config
         self.agents: dict[str, object] = {}
         self._stop_sent = False
+        self._recording = False
         FakeConductor.instances.append(self)
 
     def start(self) -> None:
@@ -73,7 +74,9 @@ class FakeConductor:
 
     def setup_agents(self, raise_on_failure: bool = True):
         self.agents = {name: object() for name in self.ensemble_config.agents}
-        return self._ok()
+        # the /agent/info body: a camera sensor, no selftest feature
+        info = {"capabilities": {"camera_models": ["imx219"], "features": []}}
+        return self._ok(body=info)
 
     def agent_status(self):
         _, status, _ = self._models
@@ -84,11 +87,23 @@ class FakeConductor:
             for n in self.agents
         ]
 
-    def _ok(self):
+    def acquisition_status(self):
+        """Every agent idle before the start, then recording frames."""
+        return {
+            n: {
+                "running": self._recording,
+                "agent_state": "recording" if self._recording else "idle",
+                "camera_error": "No error",
+                "debug_info": {"frames": 100 if self._recording else 0},
+            }
+            for n in self.agents
+        }
+
+    def _ok(self, body=None):
         result, _, ensemble = self._models
         out = ensemble()
         for name in self.agents:
-            out[name] = result(agent_name=name, success=True)
+            out[name] = result(agent_name=name, success=True, body=body)
         return out
 
     def initialize_acquisition(self, acquisition_path, acquisition_name, **_):
@@ -99,6 +114,7 @@ class FakeConductor:
         return self._ok()
 
     def start_recording(self, **_):
+        self._recording = True
         return self._ok()
 
     @property
