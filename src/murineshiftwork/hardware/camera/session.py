@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from msw_plugin_api.camera import (
@@ -90,6 +90,18 @@ BACKEND_PACKAGES = {
     "flir_bonsai": "msw-flir-bonsai>=0.8.0 (extra: murineshiftwork[flir])",
     "rce": "rpi-camera-ensemble[msw]>=0.9.0 (extra: murineshiftwork[rce])",
 }
+
+
+def posix_relpath(path: str | PurePath) -> str:
+    """A relative path with ``/`` separators, as camera backends expect it.
+
+    The behaviour host may run on Windows, where the session path has backslashes;
+    camera agents (Linux) reject them. Paths are converted here, where they are built.
+    """
+    if isinstance(path, PurePath):
+        return path.as_posix()
+    text = str(path)
+    return PureWindowsPath(text).as_posix() if "\\" in text else text
 
 
 class CameraStartError(RuntimeError):
@@ -380,7 +392,7 @@ class CameraSession:
                 targets[run.group.name] = CameraTarget(
                     acqdir=str(paths["session_folder"]),
                     basename=str(paths["session_basename"]),
-                    host_relpath=str(sp["session_folder_relative"]),
+                    host_relpath=posix_relpath(sp["session_folder_relative"]),
                     host_name=str(sp["session_basename"]),
                 )
         except BaseException:
