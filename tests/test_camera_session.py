@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import yaml
@@ -768,3 +768,35 @@ def test_a_camera_failing_only_at_the_stop_ends_failed(session_paths):
     back = {u.name: u for u in group.units}["back"]
     assert (back.ok, back.error) == (False, "0 frames")
     assert back.state != "ready"
+
+
+# --- paths from a Windows host ---
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        PureWindowsPath("m1/m1__20260101_120000/m1__20260101_120000__msw__seq"),
+        "m1\\m1__20260101_120000\\m1__20260101_120000__msw__seq",
+        "m1/m1__20260101_120000/m1__20260101_120000__msw__seq",
+    ],
+)
+def test_posix_relpath_uses_forward_slashes(relpath):
+    assert (
+        camera_session.posix_relpath(relpath)
+        == "m1/m1__20260101_120000/m1__20260101_120000__msw__seq"
+    )
+
+
+def test_target_host_relpath_from_a_windows_host(session_paths):
+    windows = dict(session_paths)
+    windows["session_folder_relative"] = PureWindowsPath(
+        str(session_paths["session_folder_relative"])
+    )
+    cams = CameraSession([behaviour(settings={"driver": "spinnaker"})])
+    cams.open()
+    cams.start(windows)
+    cams.stop("completed")
+    target = by_backend("video_flir").calls[2][1]
+    assert "\\" not in target.host_relpath
+    assert target.host_relpath == str(session_paths["session_folder_relative"])

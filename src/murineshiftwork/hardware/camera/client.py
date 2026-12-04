@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING, Any
 
 from msw_plugin_api.camera import CameraConfigError, CameraTarget
 
-from murineshiftwork.hardware.camera.session import POLICY_RAISE, CameraSession
+from murineshiftwork.hardware.camera.session import (
+    POLICY_RAISE,
+    CameraSession,
+    posix_relpath,
+)
 
 if TYPE_CHECKING:
     from murineshiftwork.logic.config.models import CameraGroup
@@ -69,7 +73,7 @@ class LegacyCameraClient:
         self._target = CameraTarget(
             acqdir=acqdir,
             basename=basename,
-            host_relpath=acquisition_path,
+            host_relpath=posix_relpath(acquisition_path),
             host_name=acquisition_name,
         )
         # the behaviour acquisition sits next to the camera one in the session container
