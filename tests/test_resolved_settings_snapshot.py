@@ -89,3 +89,13 @@ def test_layers_reach_the_record(snapshot):
     assert set(r["valve_s_for_ul"]) == {
         f"{port}@{ul}" for port in ("1", "2") for ul in (1.0, 2.0, 5.0)
     }
+
+
+def test_a_relative_config_dir_gives_the_same_records(
+    tmp_path, monkeypatch, fake_tasks, snapshot_script
+):
+    # "configs" is also part of "device_configs/...", which the camera paths hold
+    shutil.copytree(_CONFIG, tmp_path / "configs")
+    monkeypatch.chdir(tmp_path)
+    snapshot_script.snapshot(Path("configs"), Path("out"))
+    assert _records(tmp_path / "out") == _records(_GOLDEN)

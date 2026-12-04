@@ -302,8 +302,10 @@ def snapshot(
     outcome. ``workers`` > 1 spreads the task x mode groups over processes."""
     from murineshiftwork.cli.tasks import list_available_tasks
 
-    config_dir = Path(config_dir)
-    out_dir = Path(out_dir)
+    # absolute, so the placeholder swap matches only the whole path: a relative
+    # "configs" would also hit inside "device_configs/..."
+    config_dir = Path(config_dir).resolve()
+    out_dir = Path(out_dir).resolve()
     if out_dir.exists() and any(out_dir.iterdir()):
         raise SystemExit(f"{out_dir} is not empty: snapshot into a fresh directory")
     task_dirs = {k: Path(v) for k, v in list_available_tasks(detailed=True).items()}
