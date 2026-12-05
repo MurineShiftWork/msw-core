@@ -62,7 +62,13 @@ class StageDevice(ManagedDevice):
         if self._simulate:
             log.info("Stage: simulated (no hardware)")
             return SimStage()
-        from one_axis_stage.controller import StageController
+        try:
+            from one_axis_stage.controller import StageController
+        except ImportError as _e:
+            raise ImportError(
+                "one-axis-stage is required for the stage. "
+                "Install with: pip install murineshiftwork[stage]"
+            ) from _e
 
         from murineshiftwork.hardware.simulate_guard import refuse_real_hardware
 

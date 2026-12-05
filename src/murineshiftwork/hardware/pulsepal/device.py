@@ -33,7 +33,13 @@ class PulsePalDevice(ManagedDevice):
 
             log.info("PulsePal: simulated (no hardware)")
             return SimPulsePal()
-        from pypulsepal import PulsePal as _PulsePal
+        try:
+            from pypulsepal import PulsePal as _PulsePal
+        except ImportError as _e:
+            raise ImportError(
+                "pypulsepal is required for the PulsePal. "
+                "Install with: pip install murineshiftwork[pulsepal]"
+            ) from _e
 
         from murineshiftwork.hardware.simulate_guard import refuse_real_hardware
 
