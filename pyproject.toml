@@ -30,9 +30,11 @@ dependencies = [
     "pyserial",
     "pybpod-api",
     "safe-and-collaborative-architecture",  # provides sca namespace; undeclared dep of pybpod-api
+    "confapp",  # imported here for the pybpod user settings, not only by pybpod-api
     "sounddevice",
     # Concrete instrument drivers (one-axis-stage, rce, flir, pulsepal, scales) are
-    # lazy-imported by the hardware layer and provided via extras, not required here.
+    # lazy-imported by the hardware layer, where a missing one names the extra of the
+    # murineshiftwork package that installs it (stage, rce, flir, pulsepal, calibration).
 ]
 
 [project.urls]

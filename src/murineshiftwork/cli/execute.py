@@ -213,7 +213,13 @@ def _apply_stage_position(ctx: RunContext) -> None:
         )
         return
 
-    from one_axis_stage.controller import StageController
+    try:
+        from one_axis_stage.controller import StageController
+    except ImportError as _e:
+        raise ImportError(
+            "one-axis-stage is required for stage_position. "
+            "Install with: pip install murineshiftwork[stage]"
+        ) from _e
 
     with Path(calib_path).open() as f:
         config = yaml.safe_load(f)

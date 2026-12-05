@@ -19,7 +19,8 @@ try:
     from pypulsepal import PulsePal as _PulsePal
 except ImportError as _e:
     raise ImportError(
-        "pypulsepal is required for stimulation. Install with: pip install pypulsepal"
+        "pypulsepal is required for stimulation. "
+        "Install with: pip install murineshiftwork[pulsepal]"
     ) from _e
 
 
