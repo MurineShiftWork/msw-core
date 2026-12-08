@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ft/config-v3]
     tags-ignore: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, ft/config-v3]
 
 permissions:
   contents: read
