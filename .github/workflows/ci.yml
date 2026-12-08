@@ -58,10 +58,7 @@ jobs:
       # them over the synced env (CI only; the package metadata keeps the released pins).
       - name: Install the integration-branch dependencies
         if: github.base_ref == 'ft/config-v3'
-        run: >-
-          uv pip install
-          "msw-io @ git+https://github.com/MurineShiftWork/msw-io.git@ft/config-v3"
-          "msw-plugin-api @ git+https://github.com/MurineShiftWork/msw-plugin-api.git@ft/config-v3"
+        run: uv pip install "msw-io @ git+https://github.com/MurineShiftWork/msw-io.git@ft/config-v3"
 
       - name: Run tests
         run: uv run --no-sync pytest --fail-on-import-skips
