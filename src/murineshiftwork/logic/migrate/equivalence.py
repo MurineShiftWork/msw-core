@@ -81,6 +81,12 @@ class Report:
         return self.unexpected == 0
 
 
+VALVE_TOL_S = 1e-5
+"""Valve open times are a numerical fit, inverted on a grid: its last digits follow the
+fitting library's version. 10 us is a tenth of the state machine's timer resolution, so
+anything within it opens the valve for the same time."""
+
+
 def same(a: Any, b: Any) -> bool:
     """Equal as JSON values, floats within a relative tolerance; ints equal floats."""
     if isinstance(a, bool) or isinstance(b, bool):
@@ -338,18 +344,24 @@ class Equivalence:
                         f"valve_s_for_ul[{k}]",
                         samples.get(k, ABSENT),
                         got.get(k, ABSENT),
+                        abs_tol=VALVE_TOL_S,
                     )
         diffs += self._added(task, view, covered)
         self._unreached(task, view)
         return diffs
 
-    def _check(self, diffs: list[Diff], key: str, v2: Any, v3: Any) -> None:
+    def _check(
+        self, diffs: list[Diff], key: str, v2: Any, v3: Any, abs_tol: float = 0.0
+    ) -> None:
         if v2 is ABSENT and v3 is ABSENT:
             return
         if v2 is ABSENT:
             diffs.append(Diff(key, "added", None, v3))
         elif v3 is ABSENT:
             diffs.append(Diff(key, "missing", v2, None))
+        elif abs_tol and isinstance(v2, float) and isinstance(v3, float):
+            if abs(v2 - v3) > abs_tol:
+                diffs.append(Diff(key, "changed", v2, v3))
         elif not same(v2, v3):
             diffs.append(Diff(key, "changed", v2, v3))
 
