@@ -1,0 +1,575 @@
+"""Equivalence report: a v2 resolved-settings baseline against a migrated schema 3 tree.
+
+The baseline holds one JSON record per task x mode x setup x subject
+(``<task>/<mode or _no_mode>/<setup>/<subject>.json``) with the flat settings the v2
+chain resolved, their provenance (one key per leaf), the run-level values the setup
+resolved (``run``) and valve open times sampled per calibrated valve.
+
+For each record, read one at a time:
+
+1. Skip it when its setup or subject is excluded by the map, or the subject is not in
+   the migrated tree (retired subjects), and count why.
+2. Resolve the same combination of the migrated tree with the schema 3 resolver. The
+   task package's level 0 (its ``task.yaml``) is converted through the alias table and
+   passed as the package defaults; its modes join the site modes at the mode level, and
+   its ``required_devices`` become the task's ``requires``. A task that becomes a
+   procedure resolves through a stand-in task entry built from the procedure file
+   (package < procedure settings < preset), until the resolver runs procedures.
+3. Rebuild the v2 value of every key of the record from the run (:mod:`.view`), and
+   look for schema 3 values that no key of the record accounts for.
+4. A difference is *expected* when an entry of the map's ``expected_differences``
+   matches its setup, task and key (or, for a refusal, the error); any other is
+   *unexpected*.
+
+A record is ``equal`` with no differences, ``expected`` when all its differences are
+expected, else ``unexpected``. Dropped keys are not compared: dropping them is the
+alias table's decision.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+from murineshiftwork.logic.migrate.aliases import Alias, AliasTable
+from murineshiftwork.logic.migrate.tree import convert_block, deep_merge, leaves
+from murineshiftwork.logic.migrate.view import (
+    ABSENT,
+    CONFIG_DIR,
+    RunView,
+    get,
+    v2_value,
+)
+
+NO_MODE = "_no_mode"
+REL_TOL = 1e-9
+SAMPLES_PER_GROUP = 3
+
+
+@dataclass
+class Diff:
+    key: str
+    kind: str  # changed | missing | added | refused
+    v2: Any = None
+    v3: Any = None
+
+
+@dataclass
+class Report:
+    """Counts and grouped differences; small enough to keep for every record."""
+
+    records: int = 0
+    equal: int = 0
+    expected: int = 0
+    unexpected: int = 0
+    skipped: Counter = field(default_factory=Counter)
+    skipped_subjects: set = field(default_factory=set)
+    expected_by_id: Counter = field(default_factory=Counter)
+    groups: dict[tuple, dict] = field(default_factory=dict)
+    unreached: dict[str, set] = field(default_factory=lambda: defaultdict(set))
+    per_task: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
+
+    @property
+    def ok(self) -> bool:
+        return self.unexpected == 0
+
+
+def same(a: Any, b: Any) -> bool:
+    """Equal as JSON values, floats within a relative tolerance; ints equal floats."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b if isinstance(a, bool) and isinstance(b, bool) else False
+    if isinstance(a, int | float) and isinstance(b, int | float):
+        return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=1e-12)
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        ka, kb = {str(k) for k in a}, {str(k) for k in b}
+        if ka != kb:
+            return False
+        sa, sb = {str(k): v for k, v in a.items()}, {str(k): v for k, v in b.items()}
+        return all(same(sa[k], sb[k]) for k in ka)
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
+def iter_records(baseline: Path) -> Iterator[tuple[Path, dict]]:
+    """Yield (path, record) for every baseline record, sorted, one at a time."""
+    for tdir in sorted(p for p in Path(baseline).iterdir() if p.is_dir()):
+        for mdir in sorted(tdir.iterdir()):
+            for sdir in sorted(mdir.iterdir()):
+                for path in sorted(sdir.glob("*.json")):
+                    with path.open(encoding="utf-8") as f:
+                        yield path, json.load(f)
+
+
+def find_task_dirs(extra: list[Path] | None = None) -> dict[str, Path]:
+    """Return task name to the directory holding its package ``task.yaml``.
+
+    Looks in the given directories (each holding ``<task>/task.yaml``) and in every
+    installed ``murineshiftwork.tasks`` location, without importing task code.
+    """
+    import importlib.util
+
+    roots = list(extra or [])
+    spec = importlib.util.find_spec("murineshiftwork.tasks")
+    if spec and spec.submodule_search_locations:
+        roots += [Path(p) for p in spec.submodule_search_locations]
+    out: dict[str, Path] = {}
+    for root in roots:
+        for path in sorted(Path(root).glob("*/task.yaml")):
+            out.setdefault(path.parent.name, path.parent)
+    return out
+
+
+@dataclass
+class Package:
+    """A task package's level 0 in schema 3 form."""
+
+    settings: dict[str, Any]
+    modes: dict[str, dict[str, Any]]
+    requires: list[str]
+    version: int | None
+    session_type: str | None
+    problems: list[str]
+
+
+def load_package(
+    task: str, task_dir: Path | None, table: AliasTable, relocated: Mapping | None
+) -> Package:
+    """Convert a package ``task.yaml`` through the alias table."""
+    from murineshiftwork.logic.migrate.tree import read_yaml
+
+    raw = read_yaml(task_dir / "task.yaml") if task_dir else {}
+    raw = raw or {}
+    problems: list[str] = []
+    proc = table.procedure(task)
+
+    def level(block: Any, label: str) -> dict:
+        conv = convert_block(table, task, block)
+        for key in conv.unaliased:
+            problems.append(f"package {task}: {label}.{key}: no alias")
+        settings = conv.settings
+        if proc:
+            settings = deep_merge(settings, {"tasks": {task: conv.procedure}})
+        return settings
+
+    settings = level(raw.get("default"), "default")
+    meta = convert_block(table, task, raw.get("default")).task_meta
+    if relocated:
+        settings = deep_merge(settings, convert_block(table, task, relocated).settings)
+    modes = {str(m): level(b, f"mode.{m}") for m, b in (raw.get("mode") or {}).items()}
+    version = raw.get("version")
+    return Package(
+        settings=settings,
+        modes=modes,
+        requires=list(meta.get("requires") or []),
+        version=int(version) if version is not None else None,
+        session_type=raw.get("session_type"),
+        problems=problems,
+    )
+
+
+class Equivalence:
+    """Resolves records of a baseline against a migrated tree and compares them."""
+
+    def __init__(
+        self,
+        v3_root: Path,
+        map_data: Mapping,
+        aliases: Mapping,
+        task_dirs: Mapping[str, Path],
+    ):
+        from murineshiftwork.config import load_config, load_yaml
+        from murineshiftwork.config.resolve import file_reference_loader
+
+        self.root = Path(v3_root)
+        self.map = map_data
+        self.table = AliasTable(aliases)
+        self.loaded = load_config(self.root)
+        excluded = map_data.get("excluded") or {}
+        self.excluded_setups = set(excluded.get("setups") or [])
+        self.excluded_subjects = set(excluded.get("subjects") or [])
+        self.expected = list(map_data.get("expected_differences") or [])
+        self.procedures: dict[str, Any] = {}
+        for path in sorted((self.root / "procedures").glob("*.yaml")):
+            doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
+            self.procedures.update(doc.get("procedures") or {})
+        self.host_paths: dict[str, dict[str, str]] = {}
+        for path in sorted((self.root / "host").glob("*.yaml")):
+            doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
+            self.host_paths[doc["machine"]] = dict(doc.get("paths") or {})
+        relocations = {
+            t: e.get("v2")
+            for t, e in (map_data.get("barcode_relocations") or {}).items()
+            if e.get("resolution") == "package_default"
+        }
+        self.packages: dict[str, Package] = {}
+        for task in self.table.tasks():
+            self.packages[task] = load_package(
+                task, task_dirs.get(task), self.table, relocations.get(task)
+            )
+        self.problems = [p for pkg in self.packages.values() for p in pkg.problems]
+        self.document = self._augment()
+        self._reach_cache: dict[str, tuple[str, ...]] = {}
+        self._unreached_paths: dict[str, set] = defaultdict(set)
+        loader = file_reference_loader(self.root)
+        self.load_reference = cache(loader)
+
+    def _augment(self) -> Any:
+        """The document with package modes and requires, and procedures as tasks."""
+        from murineshiftwork.config import Task
+
+        doc = self.loaded.document
+        tasks = dict(doc.tasks)
+        for name, pkg in self.packages.items():
+            proc = self.table.procedure(name)
+            if proc:
+                spec = self.procedures.get(proc) or {}
+                site = {"tasks": {name: dict(spec.get("settings") or {})}}
+                site_modes = {
+                    p: {"tasks": {name: dict(v or {})}}
+                    for p, v in (spec.get("presets") or {}).items()
+                }
+                requires = list(spec.get("requires") or pkg.requires)
+            else:
+                site_task = tasks.get(name) or Task()
+                site = dict(site_task.settings)
+                site_modes = dict(site_task.modes)
+                requires = list(site_task.requires or pkg.requires)
+            modes = {m: copy.deepcopy(b) for m, b in pkg.modes.items()}
+            for m, block in site_modes.items():
+                modes[m] = deep_merge(modes.get(m, {}), block)
+            tasks[name] = Task(requires=requires, settings=site, modes=modes)
+        return doc.model_copy(update={"tasks": tasks})
+
+    # ---------------------------------------------------------------- one record
+
+    def compare(self, record: Mapping) -> tuple[str, list[Diff]]:
+        """Return ('skip:<why>' | 'ok', diffs) for one baseline record."""
+        from murineshiftwork.config import ConfigError, RunRequest, resolve
+        from murineshiftwork.config.frozen import thaw
+
+        combo = record["combination"]
+        task, mode = combo["task"], combo["mode"] or None
+        setup, subject = combo["setup"], combo["subject"]
+        if setup in self.excluded_setups:
+            return "skip:excluded setup", []
+        if subject in self.excluded_subjects:
+            return "skip:excluded subject", []
+        if subject not in self.document.subjects:
+            return "skip:subject not in the schema 3 tree", []
+        if setup not in self.document.setups:
+            return "skip:setup not in the schema 3 tree", []
+        if task not in self.packages:
+            return "skip:task not in the alias table", []
+        pkg = self.packages[task]
+        try:
+            run = resolve(
+                self.document,
+                RunRequest.session(setup=setup, subject=subject, task=task, mode=mode),
+                package_defaults=pkg.settings,
+                task_version=pkg.version,
+                known_tasks=self.table.tasks(),
+                load_reference=self.load_reference,
+            )
+        except ConfigError as exc:
+            return "ok", [Diff(key=type(exc).__name__, kind="refused", v3=str(exc))]
+        machine = self.document.setups[setup].machine
+        view = RunView(
+            task=task,
+            settings=thaw(run.settings),
+            requires=tuple(run.requires),
+            uses=thaw(run.uses),
+            devices=thaw(run.devices),
+            boxes=thaw(run.boxes),
+            host_paths={**self.host_paths.get(machine, {}), "config": CONFIG_DIR},
+            package={"session_type": pkg.session_type, "version": pkg.version},
+            procedure=self.table.procedure(task),
+        )
+        return "ok", self._diff(task, record, view)
+
+    def _diff(self, task: str, record: Mapping, view: RunView) -> list[Diff]:
+        diffs: list[Diff] = []
+        settings = record.get("settings") or {}
+        keys = list(record.get("provenance") or {})
+        covered: set[str] = set()
+        for key in keys:
+            hit = self.table.lookup_prefix(task, key)
+            if hit is None:
+                diffs.append(Diff(key, "changed", _v2(settings, key), "<no alias>"))
+                continue
+            alias, rest = hit
+            if alias.to:
+                covered.add(alias.to)
+            if alias.status == "dropped":
+                continue
+            self._check(diffs, key, _v2(settings, key), v2_value(alias, rest, view))
+        for name, value in (record.get("run") or {}).items():
+            key = f"run.{name}"
+            alias = self.table.lookup(task, key)
+            if alias is None:
+                diffs.append(Diff(key, "changed", value, "<no alias>"))
+                continue
+            if alias.to:
+                covered.add(alias.to)
+            self._check(diffs, key, value, v2_value(alias, "", view))
+        samples = record.get("valve_s_for_ul")
+        if samples:
+            alias = self.table.lookup(task, "valve_s_for_ul")
+            if alias is not None and alias.bind.get("samples"):
+                got = v2_value(
+                    Alias(
+                        alias.key, alias.status, bind={"rule": alias.bind["samples"]}
+                    ),
+                    "",
+                    view,
+                )
+                for k in sorted(
+                    set(samples) | set(got if isinstance(got, Mapping) else {})
+                ):
+                    self._check(
+                        diffs,
+                        f"valve_s_for_ul[{k}]",
+                        samples.get(k, ABSENT),
+                        got.get(k, ABSENT),
+                    )
+        diffs += self._added(task, view, covered)
+        self._unreached(task, view)
+        return diffs
+
+    def _check(self, diffs: list[Diff], key: str, v2: Any, v3: Any) -> None:
+        if v2 is ABSENT and v3 is ABSENT:
+            return
+        if v2 is ABSENT:
+            diffs.append(Diff(key, "added", None, v3))
+        elif v3 is ABSENT:
+            diffs.append(Diff(key, "missing", v2, None))
+        elif not same(v2, v3):
+            diffs.append(Diff(key, "changed", v2, v3))
+
+    def _added(self, task: str, view: RunView, covered: set[str]) -> list[Diff]:
+        """Schema 3 values whose v2 key the record does not have."""
+        out = []
+        by_to: dict[str, list[Alias]] = defaultdict(list)
+        for alias in self.table.entries(task).values():
+            if (
+                alias.status in ("moved", "renamed")
+                and alias.to
+                and alias.to.startswith("settings.")
+            ):
+                by_to[alias.to].append(alias)
+        for to, aliases in by_to.items():
+            if any(
+                to == c or to.startswith(c + ".") or c.startswith(to + ".")
+                for c in covered
+            ):
+                continue
+            alias = aliases[0]
+            value = v2_value(alias, "", view)
+            if value is not ABSENT and "default" not in alias.raw:
+                out.append(Diff(alias.key, "added", None, value))
+        return out
+
+    def _unreached(self, task: str, view: RunView) -> None:
+        reach = self._reach(task)
+        for path, value in leaves(view.settings):
+            if value == {}:
+                continue
+            dotted = ".".join(path)
+            if not any(dotted == r or dotted.startswith(r + ".") for r in reach):
+                rest = dotted.removeprefix(f"tasks.{task}.")
+                if rest != dotted and self.table.lookup_prefix(task, rest):
+                    continue
+                self.report_unreached(task, dotted)
+
+    def report_unreached(self, task: str, path: str) -> None:
+        self._unreached_paths[task].add(path)
+
+    def _reach(self, task: str) -> tuple[str, ...]:
+        if task in self._reach_cache:
+            return self._reach_cache[task]
+        out = set()
+        for alias in self.table.entries(task).values():
+            for path in [alias.to, *(alias.raw.get("from") or [])]:
+                if path and path.startswith("settings."):
+                    out.add(path.removeprefix("settings."))
+                if path and path.startswith("procedures."):
+                    out.add(f"tasks.{task}." + ".".join(path.split(".")[3:]))
+        self._reach_cache[task] = tuple(sorted(out))
+        return self._reach_cache[task]
+
+    # ---------------------------------------------------------------- matching
+
+    def match(self, combo: Mapping, diff: Diff) -> str | None:
+        """Return the id of the expected difference that explains ``diff``."""
+        for entry in self.expected:
+            if diff.kind == "refused":
+                refusal = entry.get("refusal")
+                if not refusal or refusal != diff.key:
+                    continue
+                if entry.get("message") and entry["message"] not in str(diff.v3):
+                    continue
+            else:
+                keys = entry.get("keys") or []
+                base = diff.key.split("[", 1)[0]
+                if diff.key not in keys and base not in keys:
+                    continue
+            if entry.get("kinds") and diff.kind not in entry["kinds"]:
+                continue
+            if not _selected(entry.get("setups"), combo["setup"]):
+                continue
+            if not _selected(entry.get("tasks"), combo["task"]):
+                continue
+            return str(entry.get("id"))
+        return None
+
+    def run(self, baseline: Path, limit: int | None = None) -> Report:
+        report = Report()
+        self._unreached_paths = report.unreached
+        for _, record in iter_records(baseline):
+            if limit is not None and report.records >= limit:
+                break
+            report.records += 1
+            combo = record["combination"]
+            status, diffs = self.compare(record)
+            task = combo["task"]
+            if status.startswith("skip:"):
+                report.skipped[status[5:]] += 1
+                report.per_task[task]["skipped"] += 1
+                if "subject" in status:
+                    report.skipped_subjects.add(combo["subject"])
+                continue
+            unexpected = []
+            ids = set()
+            for diff in diffs:
+                matched = self.match(combo, diff)
+                if matched:
+                    ids.add(matched)
+                else:
+                    unexpected.append(diff)
+            if unexpected:
+                report.unexpected += 1
+                report.per_task[task]["unexpected"] += 1
+                for diff in unexpected:
+                    self._group(report, combo, diff)
+            elif diffs:
+                report.expected += 1
+                report.per_task[task]["expected"] += 1
+                for i in ids:
+                    report.expected_by_id[i] += 1
+            else:
+                report.equal += 1
+                report.per_task[task]["equal"] += 1
+        return report
+
+    def _group(self, report: Report, combo: Mapping, diff: Diff) -> None:
+        msg = _short(diff.v3) if diff.kind == "refused" else ""
+        key = (combo["task"], diff.key, diff.kind, msg)
+        group = report.groups.setdefault(
+            key, {"count": 0, "setups": Counter(), "samples": []}
+        )
+        group["count"] += 1
+        group["setups"][combo["setup"]] += 1
+        if len(group["samples"]) < SAMPLES_PER_GROUP:
+            group["samples"].append({**combo, "v2": diff.v2, "v3": diff.v3})
+
+
+def _selected(spec: Any, value: str) -> bool:
+    if spec is None or spec == "all":
+        return True
+    if isinstance(spec, Mapping):
+        return value not in (spec.get("except") or [])
+    return value in spec
+
+
+def _v2(settings: Mapping, key: str) -> Any:
+    if key in settings:
+        return settings[key]
+    return get(settings, key.split("."))
+
+
+def _short(value: Any, limit: int = 160) -> str:
+    text = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, sort_keys=True, default=str)
+    )
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def render_report(
+    report: Report, title: str, extra: Mapping[str, Any] | None = None
+) -> str:
+    """The report as Markdown."""
+    lines = [f"# {title}", ""]
+    for key, value in (extra or {}).items():
+        lines.append(f"- {key}: {value}")
+    compared = report.equal + report.expected + report.unexpected
+    lines += [
+        "",
+        "## Counts",
+        "",
+        "| | records |",
+        "|---|---|",
+        f"| baseline records | {report.records} |",
+        f"| compared | {compared} |",
+        f"| equal | {report.equal} |",
+        f"| expected differences only | {report.expected} |",
+        f"| unexpected differences | {report.unexpected} |",
+    ]
+    for why, n in sorted(report.skipped.items()):
+        lines.append(f"| skipped: {why} | {n} |")
+    lines += [
+        "",
+        "## Per task",
+        "",
+        "| task | equal | expected | unexpected | skipped |",
+        "|---|---|---|---|---|",
+    ]
+    for task, c in sorted(report.per_task.items()):
+        lines.append(
+            f"| {task} | {c['equal']} | {c['expected']} | {c['unexpected']} | {c['skipped']} |"
+        )
+    lines += ["", "## Expected differences (records per map entry)", ""]
+    if report.expected_by_id:
+        lines += [f"- `{i}`: {n}" for i, n in sorted(report.expected_by_id.items())]
+    else:
+        lines.append("none")
+    lines += ["", "## Unexpected differences", ""]
+    if not report.groups:
+        lines.append("none")
+    groups = sorted(report.groups.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
+    for (task, key, kind, msg), group in groups:
+        setups = ", ".join(f"{s} {n}" for s, n in sorted(group["setups"].items()))
+        lines += [
+            "",
+            f"### {task}: `{key}` {kind} ({group['count']} records)",
+            "",
+            f"Setups: {setups}",
+        ]
+        if msg:
+            lines += ["", f"Error: {msg}"]
+        for sample in group["samples"]:
+            where = f"{sample['setup']} / {sample['subject']} / mode {sample['mode'] or '-'}"
+            if kind == "refused":
+                lines.append(f"- {where}")
+            else:
+                lines.append(
+                    f"- {where}: v2 `{_short(sample['v2'])}`, v3 `{_short(sample['v3'])}`"
+                )
+    lines += ["", "## Schema 3 settings no alias reaches", ""]
+    if not report.unreached:
+        lines.append("none")
+    for task, paths in sorted(report.unreached.items()):
+        lines.append(f"- {task}: " + ", ".join(f"`{p}`" for p in sorted(paths)))
+    if report.skipped_subjects:
+        lines += ["", "## Subjects not compared", ""]
+        lines.append(", ".join(sorted(report.skipped_subjects)))
+    return "\n".join(lines) + "\n"

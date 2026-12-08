@@ -1,0 +1,1151 @@
+"""Build a schema 3 config tree from a v2 tree, a migration map and the alias table.
+
+The v2 tree is the directory a v2 run reads (``setups/``, ``subjects/``,
+``tasks/<task>/task.yaml``, the referenced ``device_configs/``). The result is a
+:class:`Plan`: the files to write, the files to copy, the host-file entries, notes, and
+refusals. A plan with refusals is never written.
+
+Where each v2 file lands:
+
+- **Setups** split into the map's machines (devices and boxes, valve calibrations
+  copied from the v2 file the map names) and ``setups/<s>.yaml`` (machine, ``uses``,
+  settings). A setup's ``task_overrides.<t>`` become setup settings key by key through
+  the alias table: task keys under ``tasks.<t>``, shared keys (barcode, cameras, sound)
+  plain, so they now apply to every task on the setup. Values the map's
+  ``setups.<s>.settings`` gives win.
+- **Task overlays** become ``tasks/<t>.yaml`` (settings and modes), plus the map's role
+  maps. Tasks that become procedures go to ``procedures/<p>.yaml`` from the map.
+- **Subjects** become ``subjects/<s>.yaml`` (identity, settings) and, when they hold
+  task state, ``subjects/<s>.state.yaml``, a fragment of the same subject.
+- **Host values** (executable paths, service addresses) go to ``host/<machine>.yaml``,
+  the content of that machine's host file; they are never written into the tree.
+
+Refusals, each naming the file and key:
+
+- a v2 key the alias table does not cover;
+- a shared key that two tasks of one setup or subject set to different values, unless
+  the map's setup settings decide it;
+- a setup value that a site task file also sets to another value: v2 applied the setup
+  above the task file, v3 applies the task level above the setup;
+- a site task barcode the map lists under ``barcode_relocations`` without a
+  ``resolution``;
+- a map entry that no longer matches the v2 files (a port, a calibration source, a
+  procedure value), a v2 setup the map does not place, hooks without a plugin name;
+- a dirty source checkout.
+
+Ids are derived from the kind and name, so regenerating the tree from the same v2
+files gives the same ids.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import re
+import subprocess
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import yaml
+
+from murineshiftwork.logic.migrate.aliases import Alias, AliasTable
+
+SCHEMA_VERSION = 3
+CAMERAS = "cameras"
+_CONFIG_VAR = "${paths.config}/"
+_ID_PREFIX = {
+    "machine": "mch",
+    "setup": "stp",
+    "box": "box",
+    "device": "dev",
+    "subject": "sub",
+}
+_SELECTOR = re.compile(r"^(?P<key>[^\[]+)\[(?P<field>[^=\]]+)=(?P<value>[^\]]*)\]$")
+
+
+class MigrationError(ValueError):
+    """The inputs cannot be read at all (missing files, malformed map)."""
+
+
+@dataclass
+class Plan:
+    """What a migration writes, and why it may not.
+
+    Attributes:
+        files: relative path to the fragment written there.
+        copies: relative path to the v2 file copied there (referenced files).
+        host: machine name to the content of its host file.
+        notes: what changed in meaning, one line each.
+        refusals: what blocks writing, one line each.
+        source: revision and dirty state of the v2 checkout, when it is one.
+    """
+
+    files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    copies: dict[str, Path] = field(default_factory=dict)
+    host: dict[str, dict[str, Any]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    refusals: list[str] = field(default_factory=list)
+    source: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not self.refusals
+
+
+def entity_id(kind: str, name: str) -> str:
+    """Return the id of an entity, derived from its kind and qualified name."""
+    digest = hashlib.sha256(f"msw-migrate:{kind}:{name}".encode()).hexdigest()
+    return f"{_ID_PREFIX[kind]}-{digest[:12]}"
+
+
+def read_yaml(path: Path) -> Any:
+    """Read a v2 file the way the v2 chain reads it."""
+    with path.open(encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def split_path(path: str) -> list[str]:
+    return [p for p in path.split(".") if p]
+
+
+def get_path(data: Any, parts: list[str]) -> Any:
+    """Return the value at ``parts``; raise ``KeyError`` when it is absent."""
+    for part in parts:
+        if isinstance(data, Mapping):
+            if part in data:
+                data = data[part]
+            elif part.isdigit() and int(part) in data:
+                data = data[int(part)]
+            else:
+                raise KeyError(part)
+        else:
+            raise KeyError(part)
+    return data
+
+
+def set_path(target: dict, parts: list[str], value: Any, merge: bool = False) -> None:
+    """Set ``value`` at ``parts`` in ``target``, creating mappings on the way."""
+    node = target
+    for part in parts[:-1]:
+        nxt = node.get(part)
+        if not isinstance(nxt, dict):
+            nxt = node[part] = {}
+        node = nxt
+    leaf = parts[-1]
+    if merge and isinstance(value, Mapping) and isinstance(node.get(leaf), dict):
+        node[leaf].update(copy.deepcopy(dict(value)))
+    else:
+        node[leaf] = copy.deepcopy(value)
+
+
+def deep_merge(base: dict, over: Mapping) -> dict:
+    """Merge ``over`` into a copy of ``base``; mappings merge, anything else replaces."""
+    out = copy.deepcopy(base)
+    for key, value in over.items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def leaves(data: Any, prefix: tuple[str, ...] = ()) -> Iterator[tuple[tuple, Any]]:
+    """Yield (path, value) for every leaf; an empty mapping is a leaf."""
+    if isinstance(data, Mapping) and data:
+        for key, value in data.items():
+            yield from leaves(value, (*prefix, str(key)))
+    elif prefix:
+        yield prefix, data
+
+
+def read_pointer(root: Path, pointer: str) -> Any:
+    """Return the v2 value a map pointer names: ``<file> <dotted path>``.
+
+    A path segment may select a list item by a field: ``cameras[name=flir].units``.
+    Anything after the first two words is a comment.
+    """
+    words = str(pointer).split()
+    if len(words) < 2:
+        raise MigrationError(f"pointer {pointer!r} is not '<file> <path>'")
+    path = root / words[0]
+    if not path.is_file():
+        raise MigrationError(f"pointer {pointer!r}: {words[0]} not found")
+    data = read_yaml(path)
+    for part in split_path(words[1]):
+        match = _SELECTOR.match(part)
+        try:
+            if match:
+                items = get_path(data, [match["key"]])
+                data = next(
+                    item
+                    for item in items or []
+                    if str(item.get(match["field"])) == match["value"]
+                )
+            else:
+                data = get_path(data, [part])
+        except (KeyError, StopIteration, AttributeError, TypeError):
+            raise MigrationError(f"pointer {pointer!r}: {part!r} not found") from None
+    return data
+
+
+@dataclass
+class Converted:
+    """A v2 settings block in schema 3 form, split by destination."""
+
+    settings: dict[str, Any] = field(default_factory=dict)
+    procedure: dict[str, Any] = field(default_factory=dict)
+    task_meta: dict[str, Any] = field(default_factory=dict)
+    derived: dict[str, tuple[Alias, Any]] = field(default_factory=dict)
+    dropped: dict[str, Alias] = field(default_factory=dict)
+    shared: dict[str, Any] = field(default_factory=dict)
+    unaliased: list[str] = field(default_factory=list)
+
+
+def convert_block(table: AliasTable, task: str, block: Mapping | None) -> Converted:
+    """Convert one v2 flat settings block of ``task`` through the alias table.
+
+    A node is converted as a whole when the table names it and names nothing below
+    it (or it is not a mapping); otherwise its children are converted one by one.
+    """
+    out = Converted()
+
+    def emit(alias: Alias, key: str, value: Any) -> None:
+        if alias.status == "dropped":
+            out.dropped[key] = alias
+            return
+        if alias.status == "derived-at-bind":
+            out.derived[key] = (alias, value)
+            return
+        assert alias.to is not None
+        parts = split_path(alias.to)
+        conv = alias.conversion
+        v3 = alias.to_v3(value)
+        merge = bool(conv and conv.merge)
+        if parts[0] == "settings":
+            set_path(out.settings, parts[1:], v3, merge)
+            if parts[1] != "tasks":
+                out.shared[".".join(parts[1:])] = v3
+        elif parts[0] == "procedures":
+            set_path(out.procedure, parts[3:], v3, merge)
+        elif parts[0] == "task":
+            set_path(out.task_meta, parts[1:], v3, merge)
+        else:
+            out.derived[key] = (alias, value)
+
+    def walk(node: Any, path: list[str]) -> None:
+        key = ".".join(path)
+        alias = table.lookup(task, key) if path else None
+        is_map = isinstance(node, Mapping)
+        if alias is not None and (
+            not is_map or not node or not table.has_deeper(task, key)
+        ):
+            emit(alias, key, node)
+        elif is_map and node:
+            for k, v in node.items():
+                walk(v, [*path, str(k)])
+        elif path:
+            out.unaliased.append(key)
+
+    walk(dict(block or {}), [])
+    return out
+
+
+class Migrator:
+    """Builds a :class:`Plan` from a v2 tree, the map and the alias table."""
+
+    def __init__(
+        self,
+        v2_root: Path,
+        map_data: Mapping,
+        table: AliasTable,
+        extra_subjects: list[Path] | None = None,
+    ):
+        self.root = Path(v2_root)
+        self.extra_subjects = [Path(p) for p in extra_subjects or []]
+        self.map = map_data
+        self.table = table
+        self.plan = Plan()
+        excluded = map_data.get("excluded") or {}
+        self.excluded_setups = set(excluded.get("setups") or [])
+        self.excluded_machines = set(excluded.get("machines") or [])
+        self.excluded_subjects = set(excluded.get("subjects") or [])
+        self.machines: dict[str, dict[str, Any]] = {}
+        self.setups: dict[str, dict[str, Any]] = {}
+        self.site_tasks: dict[str, dict[str, Any]] = {}
+        tz = map_data.get("calibration_timezone")
+        self.tz = ZoneInfo(tz) if tz else None
+
+    def refuse(self, message: str) -> None:
+        self.plan.refusals.append(message)
+
+    def note(self, message: str) -> None:
+        self.plan.notes.append(message)
+
+    # ---------------------------------------------------------------- v2 files
+
+    def v2_files(self, kind: str) -> dict[str, Path]:
+        directory = self.root / kind
+        if not directory.is_dir():
+            return {}
+        return {p.stem: p for p in sorted(directory.glob("*.yaml"))}
+
+    def v2_task_overlays(self) -> dict[str, dict]:
+        directory = self.root / "tasks"
+        out: dict[str, dict] = {}
+        if directory.is_dir():
+            for path in sorted(directory.glob("*/task.yaml")):
+                out[path.parent.name] = read_yaml(path) or {}
+        return out
+
+    # ---------------------------------------------------------------- machines
+
+    def build_machines(self) -> None:
+        for name, spec in (self.map.get("machines") or {}).items():
+            if name in self.excluded_machines:
+                continue
+            spec = spec or {}
+            machine: dict[str, Any] = {"id": entity_id("machine", name)}
+            if spec.get("os"):
+                machine["os"] = spec["os"]
+            if spec.get("settings"):
+                machine["settings"] = copy.deepcopy(spec["settings"])
+            host: dict[str, Any] = {"machine": name}
+            for key, path_spec in (spec.get("paths") or {}).items():
+                value = self._host_value(name, f"paths.{key}", path_spec)
+                if value is not None:
+                    host.setdefault("paths", {})[key] = value
+            services: dict[str, Any] = {}
+            for svc, svc_spec in (spec.get("services") or {}).items():
+                services[svc] = {}
+                for key, value in (svc_spec or {}).items():
+                    got = self._host_value(name, f"services.{svc}.{key}", value)
+                    if got not in (None, ""):
+                        host.setdefault("services", {}).setdefault(svc, {})[key] = got
+            if services:
+                machine["services"] = services
+            devices = {}
+            for dev_name, dev in (spec.get("devices") or {}).items():
+                built = self.build_device(name, dev_name, dev or {})
+                if built is not None:
+                    devices[dev_name] = built
+            machine["devices"] = devices
+            boxes = {}
+            for box_name, box in (spec.get("boxes") or {}).items():
+                boxes[box_name] = self.build_box(name, box_name, box or {}, machine)
+            machine["boxes"] = boxes
+            self.machines[name] = machine
+            if len(host) > 1:
+                self.plan.host[name] = host
+
+    def _host_value(self, machine: str, where: str, spec: Any) -> Any:
+        """A host-file value: copied from the v2 file the map names, never into the tree."""
+        if isinstance(spec, Mapping) and "from" in spec:
+            try:
+                return read_pointer(self.root, spec["from"])
+            except MigrationError as exc:
+                self.refuse(f"machines.{machine}.{where}: {exc}")
+                return None
+        return spec
+
+    def build_device(self, machine: str, name: str, spec: Mapping) -> dict | None:
+        where = f"machines.{machine}.devices.{name}"
+        out: dict[str, Any] = {"id": entity_id("device", f"{machine}/{name}")}
+        if spec.get("type") == CAMERAS:
+            out.update(self.build_cameras(where, spec))
+            return out
+        skip = {"from", "copy"}
+        for key, value in spec.items():
+            if key not in skip:
+                out[key] = copy.deepcopy(value)
+        if "copy" in spec:
+            try:
+                block = dict(read_pointer(self.root, spec["copy"]) or {})
+            except MigrationError as exc:
+                self.refuse(f"{where}: {exc}")
+                return out
+            self._check_port(where, spec, block)
+            for key, value in block.items():
+                if key not in ("type", "port", "port_by_path") and key not in out:
+                    out[key] = copy.deepcopy(value)
+        elif "from" in spec:
+            try:
+                block = read_pointer(self.root, spec["from"])
+            except MigrationError as exc:
+                self.refuse(f"{where}: {exc}")
+                return out
+            self._check_port(where, spec, block or {})
+        return out
+
+    def _check_port(self, where: str, spec: Mapping, v2: Mapping) -> None:
+        for key in ("port", "port_by_path"):
+            if key in spec and (v2.get(key) or None) != (spec.get(key) or None):
+                self.refuse(
+                    f"{where}: the map says {key} {spec.get(key)!r}, the v2 file "
+                    f"{v2.get(key)!r}; update the map"
+                )
+
+    def build_cameras(self, where: str, spec: Mapping) -> dict:
+        """A cameras device: one group per v2 camera group, a file reference inlined."""
+        backend = spec.get("backend", "rce")
+        group: dict[str, Any] = {
+            "name": spec.get("group") or backend,
+            "backend": backend,
+        }
+        if spec.get("role"):
+            group["role"] = spec["role"]
+        out: dict[str, Any] = {"type": CAMERAS}
+        settings = dict(spec.get(backend) or {})
+        if "config" in settings:
+            ref = str(settings.pop("config"))
+            if ref.startswith(_CONFIG_VAR):
+                ref = ref[len(_CONFIG_VAR) :]
+            if "$" in ref:
+                self.refuse(
+                    f"{where}: camera config {ref!r} must be relative to the tree"
+                )
+            out["config"] = ref
+            if not (self.root / ref).is_file():
+                self.refuse(f"{where}: camera config {ref!r} not in the v2 tree")
+            else:
+                self.plan.copies[ref] = self.root / ref
+        group["settings"] = settings
+        units: Any = spec.get("units") or []
+        if "copy_units" in spec:
+            try:
+                units = read_pointer(self.root, spec["copy_units"]) or []
+            except MigrationError as exc:
+                self.refuse(f"{where}: {exc}")
+                units = []
+        if isinstance(units, Mapping):
+            units = [{"name": k, **dict(v or {})} for k, v in units.items()]
+        group["units"] = copy.deepcopy(list(units))
+        out["groups"] = [group]
+        return out
+
+    def build_box(self, machine: str, name: str, spec: Mapping, mach: dict) -> dict:
+        where = f"machines.{machine}.boxes.{name}"
+        box: dict[str, Any] = {"id": entity_id("box", f"{machine}/{name}")}
+        ports: dict[int, Any] = {}
+        for number, line in (spec.get("ports") or {}).items():
+            line = dict(line or {})
+            if "reward" in line:
+                ports[int(number)] = {"reward": copy.deepcopy(line["reward"])}
+            other = sorted(set(line) - {"reward"})
+            if other:
+                self.note(
+                    f"{where}.ports.{number}: {other} not written (a port holds only "
+                    "its reward line in schema 3)"
+                )
+        box["ports"] = ports
+        if "copy_valves" in spec:
+            box["valves"] = self.build_valves(where, spec, ports, mach)
+        for key in ("bnc", "lick_sensors"):
+            if spec.get(key):
+                box[key] = copy.deepcopy(dict(spec[key]))
+        pulsepal = spec.get("pulsepal") or {}
+        if pulsepal:
+            outputs = pulsepal.get("outputs", pulsepal)
+            box["pulsepal"] = copy.deepcopy(dict(outputs))
+            if pulsepal.get("triggers"):
+                self.note(
+                    f"{where}.pulsepal.triggers not written (a box holds PulsePal "
+                    "outputs only in schema 3)"
+                )
+        for key in ("procedures",):
+            if spec.get(key):
+                self.note(f"{where}.{key} goes to the procedure files")
+        return box
+
+    def build_valves(
+        self, where: str, spec: Mapping, ports: Mapping, mach: dict
+    ) -> dict:
+        try:
+            v2 = dict(read_pointer(self.root, spec["copy_valves"]) or {})
+        except MigrationError as exc:
+            self.refuse(f"{where}: {exc}")
+            return {}
+        policy = (mach.get("settings") or {}).get("calibration_policy") or {}
+        fit_model = policy.get("fit_model", "exponential")
+        note = spec.get("calibration_note")
+        valves: dict[int, Any] = {}
+        for number, cal in sorted(v2.items(), key=lambda kv: int(kv[0])):
+            n = int(number)
+            cal = dict(cal or {})
+            line = (ports.get(n) or {}).get("reward")
+            if line is None:
+                self.refuse(
+                    f"{where}: valve {n} has a calibration but port {n} no reward "
+                    "line, so its substance is unknown"
+                )
+                continue
+            if cal.get("fit_model", fit_model) != fit_model:
+                self.refuse(
+                    f"{where}: valve {n} fit model {cal['fit_model']!r} differs "
+                    f"from the machine's {fit_model!r}"
+                )
+            measured = self._aware(where, n, cal.get("updated"))
+            if measured is None:
+                continue
+            record: dict[str, Any] = {
+                "substance": line["substance"],
+                "measured_at": measured,
+                "points": [
+                    {"open_s": float(p[0]), "volume_ul": float(p[1])}
+                    for p in cal.get("points") or []
+                ],
+                "fit": {"model": fit_model},
+                "provenance": {"source": "migrated"},
+            }
+            if note:
+                record["provenance"]["note"] = " ".join(str(note).split())
+            valves[n] = {"calibration": record}
+        return valves
+
+    def _aware(self, where: str, valve: int, value: Any) -> str | None:
+        if not value:
+            self.refuse(f"{where}: valve {valve} calibration has no date")
+            return None
+        stamp = datetime.fromisoformat(str(value))
+        if stamp.tzinfo is None:
+            if self.tz is None:
+                self.refuse(
+                    f"{where}: valve {valve} calibration date has no time zone; "
+                    "set calibration_timezone in the map"
+                )
+                return None
+            stamp = stamp.replace(tzinfo=self.tz)
+        return stamp.isoformat()
+
+    # ---------------------------------------------------------------- settings
+
+    def convert_entity_overrides(
+        self, where: str, overrides: Mapping | None, decided: Mapping | None = None
+    ) -> dict[str, Any]:
+        """Per-task v2 overrides of one setup or subject as one settings block.
+
+        Task keys go under ``tasks.<t>``; shared keys apply to every task, so two
+        tasks setting one shared key differently is a conflict, unless ``decided``
+        (the map's settings for the entity) holds that key.
+        """
+        settings: dict[str, Any] = {}
+        shared: dict[str, dict[str, Any]] = {}
+        decided_paths = {".".join(p) for p, _ in leaves(decided or {})}
+        for task, block in (overrides or {}).items():
+            if not self.table.blocks.get(task):
+                self.refuse(
+                    f"{where}.task_overrides.{task}: the alias table has no task {task!r}"
+                )
+                continue
+            if self.table.procedure(task):
+                self.refuse(
+                    f"{where}.task_overrides.{task}: {task} becomes procedure "
+                    f"{self.table.procedure(task)!r}, which takes no setup or subject settings"
+                )
+                continue
+            conv = convert_block(self.table, task, block)
+            for key in conv.unaliased:
+                self.refuse(f"{where}.task_overrides.{task}.{key}: no alias")
+            for key, (alias, value) in conv.derived.items():
+                self.note(
+                    f"{where}.task_overrides.{task}.{key} = {value!r} not written: "
+                    f"bound from {', '.join(alias.raw.get('from') or [])}"
+                )
+            for key in conv.dropped:
+                self.note(f"{where}.task_overrides.{task}.{key} dropped")
+            if conv.task_meta:
+                self.refuse(
+                    f"{where}.task_overrides.{task}: task metadata {sorted(conv.task_meta)} is not a setting"
+                )
+            task_part = (conv.settings.get("tasks") or {}).get(task)
+            if task_part:
+                settings = deep_merge(settings, {"tasks": {task: task_part}})
+            for leaf, value in leaves(
+                {k: v for k, v in conv.settings.items() if k != "tasks"}
+            ):
+                shared.setdefault(".".join(leaf), {})[task] = value
+        for path, by_task in sorted(shared.items()):
+            values = list(by_task.values())
+            if any(v != values[0] for v in values[1:]):
+                if any(path == d or path.startswith(d + ".") for d in decided_paths):
+                    self.note(
+                        f"{where}: shared {path} differs per task in v2 "
+                        f"({_brief(by_task)}); the map decides"
+                    )
+                    continue
+                self.refuse(
+                    f"{where}: shared {path} differs per task ({_brief(by_task)}); "
+                    "schema 3 has one value per setup or subject: decide it in the map"
+                )
+                continue
+            set_path(settings, split_path(path), values[0])
+        return settings
+
+    # ---------------------------------------------------------------- setups
+
+    def build_setups(self) -> None:
+        v2 = self.v2_files("setups")
+        mapped = self.map.get("setups") or {}
+        for name in sorted(set(v2) - set(mapped) - self.excluded_setups):
+            self.refuse(f"setups/{name}.yaml: the map places no setup {name!r}")
+        for name, spec in mapped.items():
+            if name in self.excluded_setups:
+                continue
+            if name not in v2:
+                self.refuse(f"map setups.{name}: no setups/{name}.yaml in the v2 tree")
+                continue
+            self.build_setup(name, spec or {}, read_yaml(v2[name]) or {})
+
+    def build_setup(self, name: str, spec: Mapping, v2: Mapping) -> None:
+        where = f"setups/{name}.yaml"
+        machine_name = spec.get("machine")
+        machine = self.machines.get(machine_name or "")
+        if machine is None or not machine_name:
+            self.refuse(
+                f"map setups.{name}: machine {machine_name!r} is not in the map"
+            )
+            return
+        uses: dict[str, str] = {}
+        for role, entity in (spec.get("uses") or {}).items():
+            if isinstance(entity, list):
+                entity = self._combined_cameras(machine_name, machine, entity)
+            uses[role] = entity
+        self._check_setup_devices(where, v2, uses, machine)
+        self._check_setup_calibrations(where, v2, uses, machine_name)
+        decided = spec.get("settings") or {}
+        settings = self.convert_entity_overrides(
+            where, v2.get("task_overrides"), decided
+        )
+        if v2.get("camera_failure"):
+            set_path(settings, ["cameras", "failure"], v2["camera_failure"])
+        hooks = {k: v for k, v in (v2.get("hooks") or {}).items() if v}
+        if hooks and "hooks" not in decided:
+            self.refuse(
+                f"{where}: hooks {hooks} need a plugin name in the map's setup settings"
+            )
+        if v2.get("open_ephys_url") and "openephys" not in (
+            machine.get("services") or {}
+        ):
+            self.refuse(
+                f"{where}: open_ephys_url set, but machine {machine_name!r} has no openephys service"
+            )
+        settings = deep_merge(settings, decided)
+        out: dict[str, Any] = {
+            "id": entity_id("setup", name),
+            "machine": machine_name,
+            "uses": uses,
+        }
+        if settings:
+            out["settings"] = settings
+        self.setups[name] = out
+
+    def _combined_cameras(self, machine_name: str, machine: dict, names: list) -> str:
+        """One cameras device holding the groups of several (a setup uses one)."""
+        if len(names) == 1:
+            return str(names[0])
+        combined = "+".join(names)
+        devices = machine["devices"]
+        if combined not in devices:
+            device: dict[str, Any] = {
+                "id": entity_id("device", f"{machine_name}/{combined}"),
+                "type": CAMERAS,
+                "groups": [],
+            }
+            for n in names:
+                part = devices.get(n) or {}
+                device["groups"] += copy.deepcopy(part.get("groups") or [])
+                if part.get("config"):
+                    if "config" in device:
+                        self.refuse(
+                            f"machines.{machine_name}: {combined}: two camera config files"
+                        )
+                    device["config"] = part["config"]
+            devices[combined] = device
+            self.note(
+                f"machines.{machine_name}.devices.{combined}: groups of {names} as one device (a setup uses one cameras device)"
+            )
+        return combined
+
+    def _check_setup_devices(
+        self, where: str, v2: Mapping, uses: Mapping, machine: dict
+    ) -> None:
+        roles = {
+            "bpod": "bpod",
+            "stage": "stage",
+            "scale": "scale",
+            "pulsepal": "pulsepal",
+        }
+        for dev_name, dev in (v2.get("devices") or {}).items():
+            role = roles.get(dev_name)
+            if role is None or role not in uses:
+                self.refuse(
+                    f"{where}: device {dev_name!r} has no role in the map's uses"
+                )
+                continue
+            v3 = machine["devices"].get(uses[role]) or {}
+            for key in ("port", "port_by_path"):
+                if (dev or {}).get(key) and (dev or {}).get(key) != v3.get(key):
+                    self.refuse(
+                        f"{where}: devices.{dev_name}.{key} {dev[key]!r} differs from "
+                        f"the map's {uses[role]!r} ({v3.get(key)!r})"
+                    )
+
+    def _check_setup_calibrations(
+        self, where: str, v2: Mapping, uses: Mapping, machine: str
+    ) -> None:
+        cal = (v2.get("calibrations") or {}).get("bpod_valve") or {}
+        box_name = uses.get("box")
+        spec = ((self.map["machines"].get(machine) or {}).get("boxes") or {}).get(
+            box_name
+        ) or {}
+        if "copy_valves" not in spec:
+            return
+        try:
+            source = read_pointer(self.root, spec["copy_valves"]) or {}
+        except MigrationError:
+            return
+        if _points(cal) != _points(source):
+            self.refuse(
+                f"{where}: valve calibrations differ from box {box_name!r}'s source "
+                f"({spec['copy_valves']}); one box has one calibration per valve"
+            )
+        policy = (
+            (self.machines[machine].get("settings") or {}).get("calibration_policy")
+        ) or {}
+        cals = v2.get("calibrations") or {}
+        for key in ("stale_days", "fit_model"):
+            if key in cals and key in policy and cals[key] != policy[key]:
+                self.refuse(
+                    f"{where}: calibrations.{key} {cals[key]!r} differs from the machine's {policy[key]!r}"
+                )
+
+    # ---------------------------------------------------------------- tasks
+
+    def build_tasks(self) -> None:
+        overlays = self.v2_task_overlays()
+        relocations = self.map.get("barcode_relocations") or {}
+        role_maps = self.map.get("role_maps") or {}
+        for task in sorted(set(overlays) | set(role_maps)):
+            if self.table.procedure(task):
+                continue
+            if task not in self.table.blocks:
+                self.refuse(
+                    f"tasks/{task}/task.yaml: the alias table has no task {task!r}"
+                )
+                continue
+            overlay = overlays.get(task) or {}
+            where = f"tasks/{task}/task.yaml"
+            settings = self._convert_level(
+                where, task, overlay.get("default"), "default"
+            )
+            if task in relocations:
+                settings = self._relocate(where, task, settings, relocations[task])
+            if task in role_maps:
+                settings = deep_merge(settings, {"tasks": {task: role_maps[task]}})
+            modes = {
+                str(m): self._convert_level(where, task, block, f"mode.{m}")
+                for m, block in (overlay.get("mode") or {}).items()
+            }
+            entry: dict[str, Any] = {}
+            if settings:
+                entry["settings"] = settings
+            if modes:
+                entry["modes"] = modes
+            if entry:
+                self.site_tasks[task] = entry
+
+    def _convert_level(self, where: str, task: str, block: Any, label: str) -> dict:
+        conv = convert_block(self.table, task, block)
+        for key in conv.unaliased:
+            self.refuse(f"{where}: {label}.{key}: no alias")
+        for key in conv.dropped:
+            self.note(f"{where}: {label}.{key} dropped")
+        for key, (alias, value) in conv.derived.items():
+            self.note(
+                f"{where}: {label}.{key} = {value!r} not written: bound from {', '.join(alias.raw.get('from') or [])}"
+            )
+        if conv.task_meta:
+            self.refuse(
+                f"{where}: {label}: task metadata {sorted(conv.task_meta)} belongs to the task package"
+            )
+        return conv.settings
+
+    def _relocate(self, where: str, task: str, settings: dict, entry: Mapping) -> dict:
+        resolution = entry.get("resolution")
+        v2 = entry.get("v2") or {}
+        conv = convert_block(self.table, task, v2).settings
+        found = {p: v for p, v in leaves(conv)}
+        present = {p: v for p, v in leaves(settings) if p in found}
+        if not present:
+            self.note(
+                f"{where}: barcode relocation listed, but the file sets no barcode"
+            )
+            return settings
+        if present != found:
+            self.refuse(
+                f"{where}: barcode values differ from barcode_relocations.{task}.v2; update the map"
+            )
+            return settings
+        if resolution != "package_default":
+            self.refuse(
+                f"{where}: site barcode {v2} would beat every setup's barcode in schema 3; "
+                f"barcode_relocations.{task} has no resolution"
+            )
+            return settings
+        out = copy.deepcopy(settings)
+        for path in present:
+            node = out
+            for part in path[:-1]:
+                node = node[part]
+            del node[path[-1]]
+        self.note(
+            f"{where}: site barcode {v2} dropped: the task package default (barcode_relocations)"
+        )
+        return _prune(out)
+
+    # ---------------------------------------------------------------- procedures
+
+    def build_procedures(self) -> dict[str, dict]:
+        overlays = self.v2_task_overlays()
+        out: dict[str, dict] = {}
+        for name, spec in (self.map.get("procedures") or {}).items():
+            spec = dict(spec or {})
+            task = spec.get("from_task")
+            entry: dict[str, Any] = {}
+            for key in ("requires", "settings", "presets"):
+                if spec.get(key) is not None:
+                    entry[key] = copy.deepcopy(spec[key])
+            overlay = overlays.get(task or "") or {}
+            if task and overlay:
+                where = f"tasks/{task}/task.yaml"
+                self._check_procedure(
+                    where,
+                    task,
+                    overlay.get("default"),
+                    entry.get("settings") or {},
+                    "default",
+                )
+                presets = entry.get("presets") or {}
+                for mode, block in (overlay.get("mode") or {}).items():
+                    if mode not in presets:
+                        self.refuse(
+                            f"{where}: mode {mode!r} has no preset in map procedures.{name}"
+                        )
+                        continue
+                    self._check_procedure(
+                        where, task, block, presets[mode], f"mode.{mode}"
+                    )
+            boxes = {}
+            for m_name, m_spec in (self.map.get("machines") or {}).items():
+                if m_name in self.excluded_machines:
+                    continue
+                for b_name, b_spec in ((m_spec or {}).get("boxes") or {}).items():
+                    facts = ((b_spec or {}).get("procedures") or {}).get(name)
+                    if facts:
+                        boxes[f"{m_name}/{b_name}"] = copy.deepcopy(facts)
+            if boxes:
+                entry["boxes"] = boxes
+            out[name] = entry
+        return out
+
+    def _check_procedure(
+        self, where: str, task: str, block: Any, expected: Mapping, label: str
+    ) -> None:
+        conv = convert_block(self.table, task, block)
+        for key in conv.unaliased:
+            self.refuse(f"{where}: {label}.{key}: no alias")
+        for key, (_, value) in conv.derived.items():
+            self.note(f"{where}: {label}.{key} = {value!r} not written: the box's")
+        got = dict(leaves(conv.procedure))
+        want = dict(leaves(dict(expected)))
+        for path, value in got.items():
+            if path in want and not _same(want[path], value):
+                self.refuse(
+                    f"{where}: {label}.{'.'.join(path)} is {value!r} in schema 3 units, "
+                    f"the map says {want[path]!r}; update the map"
+                )
+            elif path not in want:
+                self.refuse(
+                    f"{where}: {label}.{'.'.join(path)} is not in the map's procedure"
+                )
+
+    # ---------------------------------------------------------------- subjects
+
+    def build_subjects(self) -> dict[str, tuple[dict, dict]]:
+        out: dict[str, tuple[dict, dict]] = {}
+        from murineshiftwork.config.ids import check_subject_key
+
+        files = self.v2_files("subjects")
+        extra: set[str] = set()
+        for directory in self.extra_subjects:
+            for path in sorted(directory.glob("*.yaml")):
+                if path.stem in files:
+                    self.refuse(f"{path}: subject {path.stem!r} is also in the tree")
+                    continue
+                files[path.stem] = path
+                extra.add(path.stem)
+        for name, path in files.items():
+            if name in self.excluded_subjects:
+                continue
+            try:
+                check_subject_key(name)
+            except ValueError as exc:
+                if name in extra:
+                    self.note(f"{path}: skipped: {exc}")
+                else:
+                    self.refuse(f"subjects/{name}.yaml: {exc}")
+                continue
+            v2 = read_yaml(path) or {}
+            where = f"subjects/{name}.yaml"
+            if v2.get("name", name) != name:
+                self.refuse(
+                    f"{where}: name {v2.get('name')!r} differs from the file name"
+                )
+            identity: dict[str, Any] = {}
+            for key in ("registered", "project", "experiment", "comment", "aliases"):
+                if key in v2:
+                    identity[key] = v2[key]
+            if identity.get("registered") == "":
+                identity["registered"] = None
+            subject: dict[str, Any] = {
+                "id": entity_id("subject", name),
+                "identity": identity,
+            }
+            settings = self.convert_entity_overrides(where, v2.get("task_overrides"))
+            if settings:
+                subject["settings"] = settings
+            state = {t: s for t, s in (v2.get("task_state") or {}).items() if s}
+            out[name] = (subject, {"tasks": copy.deepcopy(state)} if state else {})
+        return out
+
+    # ---------------------------------------------------------------- checks
+
+    def check_order(self) -> None:
+        """Refuse a setup value that a site task file overrides in schema 3."""
+        for s_name, setup in self.setups.items():
+            setup_settings = setup.get("settings") or {}
+            for task, entry in self.site_tasks.items():
+                task_flat = dict(leaves(_scope(entry.get("settings") or {}, task)))
+                for path, value in leaves(_scope(setup_settings, task)):
+                    if path in task_flat and not _same(task_flat[path], value):
+                        self.refuse(
+                            f"setups/{s_name}: {'.'.join(path)} = {value!r} is overridden by "
+                            f"tasks/{task} ({task_flat[path]!r}): schema 3 puts the task "
+                            "level above the setup"
+                        )
+
+    def drop_merged_cameras(self) -> None:
+        """Drop camera devices that only exist as part of a combined device."""
+        for m_name, machine in self.machines.items():
+            used = {
+                e
+                for s in self.setups.values()
+                if s["machine"] == m_name
+                for e in s["uses"].values()
+            }
+            merged = {
+                p for name in machine["devices"] if "+" in name for p in name.split("+")
+            }
+            for name in sorted(merged - used):
+                machine["devices"].pop(name, None)
+                self.note(
+                    f"machines.{m_name}.devices.{name}: only used inside a combined device; not written alone"
+                )
+
+    # ---------------------------------------------------------------- plan
+
+    def build(self) -> Plan:
+        self.build_machines()
+        self.build_setups()
+        self.build_tasks()
+        procedures = self.build_procedures()
+        subjects = self.build_subjects()
+        self.check_order()
+        self.drop_merged_cameras()
+        files = self.plan.files
+        for name, machine in self.machines.items():
+            files[f"machines/{name}.yaml"] = {"machines": {name: machine}}
+        for name, setup in self.setups.items():
+            files[f"setups/{name}.yaml"] = {"setups": {name: setup}}
+        for name, entry in self.site_tasks.items():
+            files[f"tasks/{name}.yaml"] = {"tasks": {name: entry}}
+        for name, (subject, state) in subjects.items():
+            files[f"subjects/{name}.yaml"] = {"subjects": {name: subject}}
+            if state:
+                files[f"subjects/{name}.state.yaml"] = {
+                    "subjects": {name: {"state": state}}
+                }
+        for name, entry in procedures.items():
+            files[f"procedures/{name}.yaml"] = {"procedures": {name: entry}}
+        for rel, doc in list(files.items()):
+            files[rel] = {"schema_version": SCHEMA_VERSION, **doc}
+        return self.plan
+
+
+def _scope(settings: Mapping, task: str) -> dict:
+    out = {k: v for k, v in settings.items() if k != "tasks"}
+    block = (settings.get("tasks") or {}).get(task)
+    if block:
+        out["tasks"] = {task: block}
+    return out
+
+
+def _prune(data: Any) -> Any:
+    if isinstance(data, dict):
+        out = {k: _prune(v) for k, v in data.items()}
+        return {k: v for k, v in out.items() if v != {}}
+    return data
+
+
+def _points(cal: Mapping) -> dict:
+    return {str(k): (v or {}).get("points") for k, v in (cal or {}).items()}
+
+
+def _same(a: Any, b: Any) -> bool:
+    if (
+        isinstance(a, int | float)
+        and isinstance(b, int | float)
+        and not isinstance(a, bool)
+    ):
+        return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+    return bool(a == b)
+
+
+def _brief(by_task: Mapping[str, Any]) -> str:
+    return ", ".join(f"{t}: {v!r}" for t, v in sorted(by_task.items()))
+
+
+V2_DIRS = ("setups", "subjects", "tasks", "device_configs")
+"""The directories of a v2 tree that migration reads."""
+
+
+def source_state(root: Path) -> dict[str, Any]:
+    """Return the git revision and the dirty state of the v2 files, or ``{}`` outside git.
+
+    Only :data:`V2_DIRS` count: the map and alias table may sit in the same checkout.
+    """
+    try:
+        rev = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--", *V2_DIRS],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    return {"revision": rev, "dirty": bool(status.strip())}
+
+
+def plan_migration(
+    v2_root: Path,
+    map_data: Mapping,
+    aliases: Mapping,
+    *,
+    allow_dirty: bool = False,
+    extra_subjects: list[Path] | None = None,
+) -> Plan:
+    """Build the migration plan for a v2 tree.
+
+    ``extra_subjects`` are directories of v2 subject files outside the tree (retired
+    subjects) migrated as well, so a check against an older baseline covers them.
+    """
+    v2_root = Path(v2_root)
+    if not (v2_root / "setups").is_dir():
+        raise MigrationError(
+            f"{v2_root} has no setups/ directory: not a v2 config tree"
+        )
+    migrator = Migrator(v2_root, map_data, AliasTable(aliases), extra_subjects)
+    migrator.plan.source = source_state(v2_root)
+    if migrator.plan.source.get("dirty") and not allow_dirty:
+        migrator.refuse(f"{v2_root} has uncommitted changes; migrate a clean checkout")
+    return migrator.build()
+
+
+def dump(doc: Mapping[str, Any], header: str = "") -> str:
+    """Return a fragment as YAML text the strict loader reads back unchanged."""
+    body = yaml.safe_dump(
+        doc, default_flow_style=False, allow_unicode=True, sort_keys=False, width=100
+    )
+    return header + "---\n" + body
+
+
+def render(plan: Plan) -> dict[str, str]:
+    """Return relative path to file text for every fragment of a plan."""
+    rev = plan.source.get("revision") or "an unversioned tree"
+    header = (
+        f"# Generated by `msw config migrate` from {rev}. Change the v2 files or the\n"
+        "# migration map and migrate again; do not edit this file.\n"
+    )
+    out = {rel: dump(doc, header) for rel, doc in sorted(plan.files.items())}
+    for name, host in sorted(plan.host.items()):
+        out[f"host/{name}.yaml"] = dump(
+            {"schema_version": SCHEMA_VERSION, **host},
+            f"# Host file of machine {name}: copy to ~/.msw-machine.yaml on that host.\n",
+        )
+    return out
+
+
+SECTION_DIRS = ("machines", "setups", "tasks", "subjects")
+
+
+def validate(texts: Mapping[str, str]) -> list[str]:
+    """Load rendered fragments the way the schema 3 loader does; return the problems.
+
+    Section files are parsed by the strict YAML loader and merged into one validated
+    document; the procedure and host files, which the loader does not read, are
+    parsed strictly and checked for their schema version.
+    """
+    from murineshiftwork.config import ConfigError, load_yaml, merge_fragments
+
+    problems: list[str] = []
+    fragments = []
+    for rel, text in sorted(texts.items(), key=lambda kv: _load_order(kv[0])):
+        try:
+            data = load_yaml(text, rel)
+        except ConfigError as exc:
+            problems.append(str(exc))
+            continue
+        if rel.split("/", 1)[0] in SECTION_DIRS:
+            fragments.append((rel, data))
+        elif (data or {}).get("schema_version") != SCHEMA_VERSION:
+            problems.append(f"{rel}: schema_version is not {SCHEMA_VERSION}")
+    if not problems:
+        try:
+            merge_fragments(fragments)
+        except ConfigError as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def _load_order(rel: str) -> tuple[int, str]:
+    head, _, rest = rel.partition("/")
+    rank = SECTION_DIRS.index(head) if head in SECTION_DIRS else len(SECTION_DIRS)
+    return rank, rest
+
+
+def write(plan: Plan, texts: Mapping[str, str], out_dir: Path) -> list[Path]:
+    """Write the rendered fragments and the copied files into an empty directory."""
+    out_dir = Path(out_dir)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise MigrationError(f"{out_dir} is not empty; migrate into a new directory")
+    written = []
+    for rel, text in sorted(texts.items()):
+        path = out_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        written.append(path)
+    for rel, src in sorted(plan.copies.items()):
+        path = out_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(Path(src).read_bytes())
+        written.append(path)
+    return written

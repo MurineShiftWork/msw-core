@@ -1,0 +1,357 @@
+"""``msw config migrate`` and ``msw config equivalence`` on a small generic tree."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytest.importorskip("murineshiftwork.config.resolve")
+
+from murineshiftwork.config import load_config  # noqa: E402
+
+from murineshiftwork.cli.parser import parse_args  # noqa: E402
+from murineshiftwork.logic.migrate import equivalence as eq  # noqa: E402
+from murineshiftwork.logic.migrate import tree  # noqa: E402
+from murineshiftwork.logic.migrate.aliases import AliasTable  # noqa: E402
+
+SUBJECT = "s001_m0001"
+
+ALIASES = {
+    "common": {
+        "config_dir": {
+            "status": "derived-at-bind",
+            "from": ["host.paths.config"],
+            "bind": {"rule": "host_path", "name": "config"},
+        },
+        "barcode_bit_duration_ms": {
+            "status": "renamed",
+            "to": "settings.barcode.bit_duration_s",
+            "convert": "ms_to_s",
+        },
+        "legacy_file": {"status": "dropped", "reason": "unused"},
+        "run.serial_port_bpod": {
+            "status": "derived-at-bind",
+            "from": ["entities.bpod.port"],
+            "bind": {"rule": "port", "role": "bpod"},
+        },
+        "valve_s_for_ul": {
+            "status": "derived-at-bind",
+            "from": ["entities.box.valves"],
+            "bind": {"rule": "valve_callable", "samples": "valve_samples"},
+        },
+    },
+    "tasks": {
+        "task-a": {
+            "keys": {
+                "reward_ul": {
+                    "status": "renamed",
+                    "to": "settings.tasks.task-a.reward",
+                    "convert": "amount_ul",
+                },
+                "BNC_SYNC": {
+                    "status": "derived-at-bind",
+                    "from": ["entities.box.bnc"],
+                    "bind": {
+                        "rule": "box_function",
+                        "table": "bnc",
+                        "function": "sync_out",
+                    },
+                },
+            },
+            "moved": ["n_trials", "window"],
+        },
+        "task-b": {"moved": ["n_trials"]},
+    },
+}
+
+CAL = {
+    "1": {
+        "updated": "2026-01-02T10:00:00",
+        "points": [[0.01, 0.5], [0.05, 2.0], [0.1, 4.5]],
+    },
+}
+
+
+def _map(**extra) -> dict:
+    data = {
+        "map_version": 1,
+        "calibration_timezone": "UTC",
+        "machines": {
+            "rig-a": {
+                "os": "linux",
+                "settings": {
+                    "calibration_policy": {
+                        "stale_days": 180,
+                        "fit_model": "exponential",
+                    }
+                },
+                "devices": {
+                    "bpod": {
+                        "type": "bpod",
+                        "port": "COM1",
+                        "from": "setups/setup-a.yaml devices.bpod",
+                    },
+                    "speaker": {"type": "sound", "device": "default"},
+                },
+                "boxes": {
+                    "box-a": {
+                        "copy_valves": "setups/setup-a.yaml calibrations.bpod_valve",
+                        "ports": {
+                            1: {"reward": {"modality": "liquid", "substance": "water"}}
+                        },
+                        "bnc": {1: "sync_out"},
+                    }
+                },
+            }
+        },
+        "setups": {
+            "setup-a": {
+                "machine": "rig-a",
+                "uses": {"bpod": "bpod", "box": "box-a", "sound": "speaker"},
+            }
+        },
+        "expected_differences": [],
+        "excluded": {"setups": ["setup-x"]},
+    }
+    data.update(extra)
+    return data
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+@pytest.fixture
+def v2(tmp_path: Path) -> Path:
+    root = tmp_path / "v2"
+    _write(
+        root / "setups" / "setup-a.yaml",
+        {
+            "name": "setup-a",
+            "devices": {"bpod": {"type": "bpod", "port": "COM1"}},
+            "calibrations": {"bpod_valve": CAL},
+            "task_overrides": {
+                "task-a": {"barcode_bit_duration_ms": 100.0, "window": 3},
+                "task-b": {"barcode_bit_duration_ms": 100.0},
+            },
+        },
+    )
+    _write(root / "setups" / "setup-x.yaml", {"name": "setup-x"})
+    _write(
+        root / "subjects" / f"{SUBJECT}.yaml",
+        {
+            "name": SUBJECT,
+            "registered": "",
+            "task_overrides": {"task-a": {"reward_ul": 2.5, "legacy_file": "x"}},
+            "task_state": {"task-a": {"level": 3}},
+        },
+    )
+    _write(
+        root / "tasks" / "task-a" / "task.yaml",
+        {"default": {"n_trials": 50}, "mode": {"short": {"n_trials": 10}}},
+    )
+    return root
+
+
+def _plan(v2: Path, map_data=None, aliases=None) -> tree.Plan:
+    return tree.plan_migration(v2, map_data or _map(), aliases or ALIASES)
+
+
+def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> None:
+    plan = _plan(v2)
+    assert plan.ok, plan.refusals
+    texts = tree.render(plan)
+    assert tree.validate(texts) == []
+    out = tmp_path / "v3"
+    tree.write(plan, texts, out)
+    doc = load_config(out).document
+
+    setup = doc.setups["setup-a"]
+    assert setup.machine == "rig-a"
+    # shared keys from per-task overrides become one setup value, in seconds
+    assert setup.settings["barcode"] == {"bit_duration_s": pytest.approx(0.1)}
+    assert setup.settings["tasks"] == {"task-a": {"window": 3}}
+    assert "setup-x" not in doc.setups
+
+    subject = doc.subjects[SUBJECT]
+    assert subject.settings == {
+        "tasks": {"task-a": {"reward": {"amount": 2.5, "unit": "ul"}}}
+    }
+    assert subject.identity.registered is None
+    assert subject.state.tasks == {"task-a": {"level": 3}}
+
+    valve = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
+    assert valve is not None and valve.points[1].volume_ul == 2.0
+    assert valve.measured_at.utcoffset() is not None
+    assert doc.tasks["task-a"].modes["short"] == {"tasks": {"task-a": {"n_trials": 10}}}
+
+
+def test_ids_are_stable_across_runs(v2: Path) -> None:
+    first, second = _plan(v2), _plan(v2)
+    assert first.files == second.files
+    machine = first.files["machines/rig-a.yaml"]["machines"]["rig-a"]
+    assert machine["id"] == tree.entity_id("machine", "rig-a")
+
+
+def test_conflicting_shared_key_per_task_is_refused(v2: Path) -> None:
+    setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
+    setup["task_overrides"]["task-b"]["barcode_bit_duration_ms"] = 35.0
+    _write(v2 / "setups" / "setup-a.yaml", setup)
+    plan = _plan(v2)
+    assert any("barcode.bit_duration_s differs per task" in r for r in plan.refusals)
+
+    decided = _map()
+    decided["setups"]["setup-a"]["settings"] = {"barcode": {"bit_duration_s": 0.1}}
+    assert _plan(v2, decided).ok
+
+
+def test_site_task_value_above_setup_value_is_refused(v2: Path) -> None:
+    _write(v2 / "tasks" / "task-a" / "task.yaml", {"default": {"window": 9}})
+    plan = _plan(v2)
+    assert any(
+        "tasks.task-a.window" in r and "task level above the setup" in r
+        for r in plan.refusals
+    )
+
+
+def test_unaliased_key_and_stale_map_are_refused(v2: Path) -> None:
+    _write(v2 / "tasks" / "task-a" / "task.yaml", {"default": {"unknown_key": 1}})
+    stale = _map()
+    stale["machines"]["rig-a"]["devices"]["bpod"]["port"] = "COM9"
+    plan = _plan(v2, stale)
+    assert any("unknown_key: no alias" in r for r in plan.refusals)
+    assert any("port 'COM9'" in r for r in plan.refusals)
+
+
+def test_barcode_relocation_needs_a_resolution(v2: Path) -> None:
+    _write(
+        v2 / "tasks" / "task-b" / "task.yaml",
+        {"default": {"barcode_bit_duration_ms": 100.0}},
+    )
+    entry: dict = {"v2": {"barcode_bit_duration_ms": 100.0}}
+    plan = _plan(v2, _map(barcode_relocations={"task-b": entry}))
+    assert any("has no resolution" in r for r in plan.refusals)
+    entry["resolution"] = "package_default"
+    plan = _plan(v2, _map(barcode_relocations={"task-b": entry}))
+    assert plan.ok, plan.refusals
+    assert "tasks/task-b.yaml" not in plan.files
+
+
+def test_alias_conversions_round_trip() -> None:
+    table = AliasTable(ALIASES)
+    alias = table.lookup("task-a", "reward_ul")
+    assert alias is not None
+    assert alias.to_v2(alias.to_v3(2.5)) == 2.5
+    barcode = table.lookup("task-b", "barcode_bit_duration_ms")
+    assert barcode is not None and barcode.to_v3(35.0) == pytest.approx(0.035)
+    assert table.lookup_prefix("task-a", "window.x") == (
+        table.lookup("task-a", "window"),
+        "x",
+    )
+
+
+def _baseline(
+    root: Path, task: str, mode: str, settings: dict, provenance: list[str], run: dict
+) -> None:
+    record = {
+        "combination": {
+            "task": task,
+            "mode": mode,
+            "setup": "setup-a",
+            "subject": SUBJECT,
+        },
+        "settings": settings,
+        "provenance": dict.fromkeys(provenance, "x"),
+        "run": run,
+        "valve_s_for_ul": {},
+    }
+    path = root / task / (mode or "_no_mode") / "setup-a" / f"{SUBJECT}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _checker(v2: Path, tmp_path: Path, map_data: dict) -> eq.Equivalence:
+    plan = _plan(v2, map_data)
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    packages = tmp_path / "packages"
+    _write(
+        packages / "task-a" / "task.yaml",
+        {"version": 2, "default": {"n_trials": 20, "window": 1, "BNC_SYNC": 1}},
+    )
+    return eq.Equivalence(out, map_data, ALIASES, eq.find_task_dirs([packages]))
+
+
+def test_equivalence_counts_equal_expected_and_unexpected(
+    v2: Path, tmp_path: Path
+) -> None:
+    base = tmp_path / "baseline"
+    keys = [
+        "n_trials",
+        "window",
+        "reward_ul",
+        "barcode_bit_duration_ms",
+        "BNC_SYNC",
+        "config_dir",
+        "legacy_file",
+    ]
+    good = {
+        "n_trials": 50,
+        "window": 3,
+        "reward_ul": 2.5,
+        "barcode_bit_duration_ms": 100.0,
+        "BNC_SYNC": 1,
+        "config_dir": "<config_dir>",
+        "legacy_file": "",
+    }
+    _baseline(base, "task-a", "", good, keys, {"serial_port_bpod": "COM1"})
+    _baseline(
+        base,
+        "task-a",
+        "short",
+        {**good, "n_trials": 11},
+        keys,
+        {"serial_port_bpod": "COM1"},
+    )
+    map_data = _map(
+        expected_differences=[
+            {"id": "short-trials", "tasks": ["task-a"], "keys": ["n_trials"]}
+        ]
+    )
+    report = _checker(v2, tmp_path, map_data).run(base)
+    assert (report.equal, report.expected, report.unexpected) == (1, 1, 0)
+    assert report.expected_by_id["short-trials"] == 1
+
+    report = _checker(v2, tmp_path / "again", _map()).run(base)
+    assert (report.equal, report.unexpected) == (1, 1)
+    ((task, key, kind, _),) = report.groups
+    assert (task, key, kind) == ("task-a", "n_trials", "changed")
+    text = eq.render_report(report, "report")
+    assert "task-a: `n_trials` changed (1 records)" in text
+
+
+def test_cli_migrate_dry_run_and_write(v2: Path, tmp_path: Path, capsys) -> None:
+    map_file, alias_file = tmp_path / "map.yaml", tmp_path / "aliases.yaml"
+    _write(map_file, _map())
+    _write(alias_file, ALIASES)
+    common = [
+        "config",
+        "migrate",
+        str(v2),
+        "--map",
+        str(map_file),
+        "--aliases",
+        str(alias_file),
+    ]
+    args = parse_args(args=common)
+    args["func"](**args)
+    assert "dry run: nothing written" in capsys.readouterr().out
+    out = tmp_path / "out"
+    args = parse_args(args=[*common, "--write", str(out)])
+    args["func"](**args)
+    assert (out / "setups" / "setup-a.yaml").is_file()
+    assert load_config(out).document.setups["setup-a"].machine == "rig-a"
