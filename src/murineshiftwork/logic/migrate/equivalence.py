@@ -13,8 +13,8 @@ For each record, read one at a time:
    task package's level 0 (its ``task.yaml``) is converted through the alias table and
    passed as the package defaults; its modes join the site modes at the mode level, and
    its ``required_devices`` become the task's ``requires``. A task that becomes a
-   procedure resolves through a stand-in task entry built from the procedure file
-   (package < procedure settings < preset), until the resolver runs procedures.
+   procedure resolves as a procedure run: the package level 0 is the procedure's
+   defaults and the package modes its presets, under the procedure file's presets.
 3. Rebuild the v2 value of every key of the record from the run (:mod:`.view`), and
    look for schema 3 values that no key of the record accounts for.
 4. A difference is *expected* when an entry of the map's ``expected_differences``
@@ -160,10 +160,14 @@ def load_package(
         conv = convert_block(table, task, block)
         for key in conv.unaliased:
             problems.append(f"package {task}: {label}.{key}: no alias")
-        settings = conv.settings
-        if proc:
-            settings = deep_merge(settings, {"tasks": {task: conv.procedure}})
-        return settings
+        if not proc:
+            return conv.settings
+        # a procedure run takes the procedure's own flat keys only
+        for path, _ in leaves(conv.settings):
+            problems.append(
+                f"package {task}: {label}.{'.'.join(path)}: not a {proc} setting"
+            )
+        return conv.procedure
 
     settings = level(raw.get("default"), "default")
     meta = convert_block(table, task, raw.get("default")).task_meta
@@ -202,10 +206,6 @@ class Equivalence:
         self.excluded_setups = set(excluded.get("setups") or [])
         self.excluded_subjects = set(excluded.get("subjects") or [])
         self.expected = list(map_data.get("expected_differences") or [])
-        self.procedures: dict[str, Any] = {}
-        for path in sorted((self.root / "procedures").glob("*.yaml")):
-            doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
-            self.procedures.update(doc.get("procedures") or {})
         self.host_paths: dict[str, dict[str, str]] = {}
         for path in sorted((self.root / "host").glob("*.yaml")):
             doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
@@ -228,31 +228,30 @@ class Equivalence:
         self.load_reference = cache(loader)
 
     def _augment(self) -> Any:
-        """The document with package modes and requires, and procedures as tasks."""
-        from murineshiftwork.config import Task
+        """The document with the package modes and requires of tasks and procedures."""
+        from murineshiftwork.config import Procedure, Task
 
         doc = self.loaded.document
         tasks = dict(doc.tasks)
+        procedures = dict(doc.procedures)
         for name, pkg in self.packages.items():
             proc = self.table.procedure(name)
             if proc:
-                spec = self.procedures.get(proc) or {}
-                site = {"tasks": {name: dict(spec.get("settings") or {})}}
-                site_modes = {
-                    p: {"tasks": {name: dict(v or {})}}
-                    for p, v in (spec.get("presets") or {}).items()
-                }
-                requires = list(spec.get("requires") or pkg.requires)
-            else:
-                site_task = tasks.get(name) or Task()
-                site = dict(site_task.settings)
-                site_modes = dict(site_task.modes)
-                requires = list(site_task.requires or pkg.requires)
+                spec = procedures.get(proc) or Procedure()
+                procedures[proc] = spec.model_copy(
+                    update={"requires": list(spec.requires or pkg.requires)}
+                )
+                continue
+            site_task = tasks.get(name) or Task()
             modes = {m: copy.deepcopy(b) for m, b in pkg.modes.items()}
-            for m, block in site_modes.items():
+            for m, block in site_task.modes.items():
                 modes[m] = deep_merge(modes.get(m, {}), block)
-            tasks[name] = Task(requires=requires, settings=site, modes=modes)
-        return doc.model_copy(update={"tasks": tasks})
+            tasks[name] = Task(
+                requires=list(site_task.requires or pkg.requires),
+                settings=dict(site_task.settings),
+                modes=modes,
+            )
+        return doc.model_copy(update={"tasks": tasks, "procedures": procedures})
 
     # ---------------------------------------------------------------- one record
 
@@ -275,15 +274,28 @@ class Equivalence:
         if task not in self.packages:
             return "skip:task not in the alias table", []
         pkg = self.packages[task]
+        proc = self.table.procedure(task)
         try:
-            run = resolve(
-                self.document,
-                RunRequest.session(setup=setup, subject=subject, task=task, mode=mode),
-                package_defaults=pkg.settings,
-                task_version=pkg.version,
-                known_tasks=self.table.tasks(),
-                load_reference=self.load_reference,
-            )
+            if proc:
+                # v2 ran these as tasks with a subject; schema 3 runs them without one
+                run = resolve(
+                    self.document,
+                    RunRequest.procedure_run(setup, proc, preset=mode),
+                    package_defaults=pkg.settings,
+                    package_presets=pkg.modes,
+                    load_reference=self.load_reference,
+                ).run
+            else:
+                run = resolve(
+                    self.document,
+                    RunRequest.session(setup, subject, task, mode=mode),
+                    package_defaults=pkg.settings,
+                    task_version=pkg.version,
+                    known_tasks=[
+                        t for t in self.table.tasks() if not self.table.procedure(t)
+                    ],
+                    load_reference=self.load_reference,
+                ).run
         except ConfigError as exc:
             return "ok", [Diff(key=type(exc).__name__, kind="refused", v3=str(exc))]
         machine = self.document.setups[setup].machine
@@ -412,7 +424,8 @@ class Equivalence:
                 if path and path.startswith("settings."):
                     out.add(path.removeprefix("settings."))
                 if path and path.startswith("procedures."):
-                    out.add(f"tasks.{task}." + ".".join(path.split(".")[3:]))
+                    parts = path.split(".")
+                    out.add(".".join(["procedures", parts[1], *parts[3:]]))
         self._reach_cache[task] = tuple(sorted(out))
         return self._reach_cache[task]
 

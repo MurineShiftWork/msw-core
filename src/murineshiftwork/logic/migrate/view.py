@@ -122,7 +122,7 @@ def target_path(alias: Alias, view: RunView) -> tuple[str, list[str]] | None:
         return None
     parts = alias.to.split(".")
     if parts[0] == "procedures":
-        return "settings", ["tasks", view.task, *parts[3:]]
+        return "settings", ["procedures", parts[1], *parts[3:]]
     return parts[0], parts[1:]
 
 

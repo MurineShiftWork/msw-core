@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -355,3 +356,60 @@ def test_cli_migrate_dry_run_and_write(v2: Path, tmp_path: Path, capsys) -> None
     args["func"](**args)
     assert (out / "setups" / "setup-a.yaml").is_file()
     assert load_config(out).document.setups["setup-a"].machine == "rig-a"
+
+
+def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) -> None:
+    aliases = copy.deepcopy(ALIASES)
+    aliases["tasks"]["flush-task"] = {
+        "procedure": "flush",
+        "keys": {
+            "OPEN_MS": {
+                "status": "renamed",
+                "to": "procedures.flush.settings.open_s",
+                "convert": "ms_to_s",
+            },
+            "CYCLES": {"status": "renamed", "to": "procedures.flush.settings.cycles"},
+        },
+    }
+    _write(
+        v2 / "tasks" / "flush-task" / "task.yaml",
+        {"default": {"OPEN_MS": 500}, "mode": {"long": {"OPEN_MS": 2000, "CYCLES": 3}}},
+    )
+    map_data = _map(
+        expected_differences=[
+            # the setup barcode reaches every run, procedures too
+            {"id": "barcode", "keys": ["barcode_bit_duration_ms"], "kinds": ["added"]}
+        ],
+        procedures={
+            "flush": {
+                "requires": ["bpod", "box"],
+                "from_task": "flush-task",
+                "settings": {"open_s": 0.5},
+                "presets": {"long": {"open_s": 2.0, "cycles": 3}},
+            }
+        },
+    )
+    map_data["machines"]["rig-a"]["boxes"]["box-a"]["procedures"] = {
+        "flush": {"line": "pump"}
+    }
+    plan = _plan(v2, map_data, aliases)
+    assert plan.ok, plan.refusals
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    doc = load_config(out).document
+    assert doc.procedures["flush"].presets["long"] == {"open_s": 2.0, "cycles": 3}
+    # the box's procedure facts reach every setup that uses the box
+    assert doc.setups["setup-a"].settings["procedures"] == {"flush": {"line": "pump"}}
+
+    packages = tmp_path / "packages"
+    _write(packages / "flush-task" / "task.yaml", {"default": {"CYCLES": 1}})
+    checker = eq.Equivalence(out, map_data, aliases, eq.find_task_dirs([packages]))
+    assert checker.problems == []
+    base = tmp_path / "baseline"
+    keys = ["OPEN_MS", "CYCLES"]
+    _baseline(base, "flush-task", "", {"OPEN_MS": 500.0, "CYCLES": 1}, keys, {})
+    _baseline(base, "flush-task", "long", {"OPEN_MS": 2000.0, "CYCLES": 4}, keys, {})
+    report = checker.run(base)
+    assert (report.expected, report.unexpected) == (1, 1)
+    unexpected = [g for g in report.groups if g[1] == "CYCLES"]
+    assert [g[:3] for g in unexpected] == [("flush-task", "CYCLES", "changed")]

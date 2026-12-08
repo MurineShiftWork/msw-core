@@ -633,6 +633,14 @@ class Migrator:
                 f"{where}: open_ephys_url set, but machine {machine_name!r} has no openephys service"
             )
         settings = deep_merge(settings, decided)
+        box_spec = (
+            (self.map["machines"].get(machine_name) or {}).get("boxes") or {}
+        ).get(uses.get("box") or "") or {}
+        for proc, facts in (box_spec.get("procedures") or {}).items():
+            # a box's procedure facts hold for every setup that uses the box
+            settings = deep_merge(
+                settings, {"procedures": {proc: copy.deepcopy(facts)}}
+            )
         out: dict[str, Any] = {
             "id": entity_id("setup", name),
             "machine": machine_name,
@@ -838,16 +846,6 @@ class Migrator:
                     self._check_procedure(
                         where, task, block, presets[mode], f"mode.{mode}"
                     )
-            boxes = {}
-            for m_name, m_spec in (self.map.get("machines") or {}).items():
-                if m_name in self.excluded_machines:
-                    continue
-                for b_name, b_spec in ((m_spec or {}).get("boxes") or {}).items():
-                    facts = ((b_spec or {}).get("procedures") or {}).get(name)
-                    if facts:
-                        boxes[f"{m_name}/{b_name}"] = copy.deepcopy(facts)
-            if boxes:
-                entry["boxes"] = boxes
             out[name] = entry
         return out
 
@@ -1094,15 +1092,15 @@ def render(plan: Plan) -> dict[str, str]:
     return out
 
 
-SECTION_DIRS = ("machines", "setups", "tasks", "subjects")
+SECTION_DIRS = ("machines", "setups", "tasks", "procedures", "subjects")
 
 
 def validate(texts: Mapping[str, str]) -> list[str]:
     """Load rendered fragments the way the schema 3 loader does; return the problems.
 
     Section files are parsed by the strict YAML loader and merged into one validated
-    document; the procedure and host files, which the loader does not read, are
-    parsed strictly and checked for their schema version.
+    document; the host files, which the loader does not read, are parsed strictly
+    and checked for their schema version.
     """
     from murineshiftwork.config import ConfigError, load_yaml, merge_fragments
 
