@@ -12,6 +12,10 @@ from murineshiftwork.cli.config import (
     run_config_show,
     run_config_upgrade,
 )
+from murineshiftwork.cli.config_migrate import (
+    run_config_equivalence,
+    run_config_migrate,
+)
 from murineshiftwork.cli.config_validate import run_config_validate
 from murineshiftwork.cli.configs import run_configs_archive
 from murineshiftwork.cli.defaults import (
@@ -585,6 +589,10 @@ def make_subparser_config(sub_parsers):
               msw config upgrade task <name>   Add new bundled-default keys to a task overlay
               msw config upgrade --all         Upgrade every task overlay in the config dir
               msw config validate [--setup X]  Check setups (and --subjects) against the models
+              msw config migrate <v2 dir> --map M --aliases A [--write DIR]
+                                               Plan (or write) the schema 3 tree of a v2 tree
+              msw config equivalence <v3 dir> <baseline> --map M --aliases A
+                                               Compare a migrated tree with a v2 baseline
 
             User values are preserved; only keys new in the bundled task.yaml are added
             (a timestamped .bak is written first). Use --dry-run to preview.
@@ -693,6 +701,94 @@ def make_subparser_config(sub_parsers):
     )
     pv.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
     pv.set_defaults(func=run_config_validate)
+
+    pmg = sub.add_parser(
+        "migrate",
+        help="Plan, or write, the schema 3 config tree of a v2 config tree",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Read a v2 config tree (setups/, subjects/, tasks/) with a migration map
+            and a key alias table, and print what the schema 3 tree would hold. With
+            --write the tree is written into an empty directory; every fragment is
+            loaded by the strict schema 3 loader first. Host-specific values go to
+            host/<machine>.yaml, the content of each machine's host file.
+
+            Refused, with the file and key named: a key the alias table does not
+            cover, a shared key set differently per task at one setup or subject, a
+            setup value that a site task file overrides in schema 3, an unresolved
+            barcode relocation, a map entry the v2 files contradict, uncommitted
+            changes in the v2 files.
+
+            Exit codes: 0 plan clean (and written), 1 refused or invalid, 2 usage.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    pmg.add_argument("v2_dir", help="The v2 config tree (a clean checkout)")
+    pmg.add_argument("--map", required=True, dest="map_file", help="Migration map YAML")
+    pmg.add_argument(
+        "--aliases", required=True, dest="aliases_file", help="Key alias table YAML"
+    )
+    pmg.add_argument(
+        "--write", default="", metavar="DIR", help="Write the tree into DIR (empty)"
+    )
+    pmg.add_argument(
+        "--extra-subjects",
+        action="append",
+        default=[],
+        dest="extra_subjects",
+        metavar="DIR",
+        help="Also migrate the subject files in DIR (retired subjects), for checks",
+    )
+    pmg.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        dest="allow_dirty",
+        help="Migrate although the v2 files have uncommitted changes",
+    )
+    pmg.add_argument(
+        "--notes", action="store_true", dest="show_notes", help="List every note"
+    )
+    pmg.set_defaults(func=run_config_migrate)
+
+    peq = sub.add_parser(
+        "equivalence",
+        help="Compare a migrated schema 3 tree with a v2 resolved-settings baseline",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            For every record of the baseline (<task>/<mode>/<setup>/<subject>.json),
+            resolve the same combination of the schema 3 tree and rebuild each v2 key
+            through the alias table. Differences listed in the map's
+            expected_differences are expected; any other is unexpected. Task package
+            defaults come from each installed task's task.yaml, or --task-dir.
+
+            Exit codes: 0 no unexpected differences, 1 unexpected differences, 2 usage.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    peq.add_argument("v3_dir", help="The schema 3 tree written by migrate")
+    peq.add_argument("baseline", help="The extracted v2 baseline directory")
+    peq.add_argument("--map", required=True, dest="map_file", help="Migration map YAML")
+    peq.add_argument(
+        "--aliases", required=True, dest="aliases_file", help="Key alias table YAML"
+    )
+    peq.add_argument(
+        "--task-dir",
+        action="append",
+        default=[],
+        dest="task_dirs",
+        metavar="DIR",
+        help="Directory of <task>/task.yaml package defaults (before installed ones)",
+    )
+    peq.add_argument("--report", default="", help="Write the Markdown report here")
+    peq.add_argument(
+        "--json", default="", dest="as_json", help="Write the counts as JSON here"
+    )
+    peq.add_argument("--title", default="Equivalence report", help="Report title")
+    peq.set_defaults(func=run_config_equivalence)
 
 
 def make_subparser_cameras(sub_parsers):
