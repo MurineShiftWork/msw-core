@@ -16,7 +16,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "msw-io>=1.16.0",
+    "msw-io>=1.18.3",
     "msw-plugin-api>=0.5.0",
     "ttl-barcoder>=0.6.0",
     "pydantic>=2.0",
@@ -54,10 +54,10 @@ dev = [
     "mypy",
     "types-PyYAML",
     # the rce camera backend, for the contract tests against a real backend
-    "rpi-camera-ensemble[msw]==0.27.2",
+    "rpi-camera-ensemble[msw]==0.27.7",
     # the FLIR camera backend and the one-axis stage, so their halves of the contract and
     # simulate guard tests run instead of skipping
-    "msw-flir-bonsai>=0.8.0",
+    "msw-flir-bonsai>=0.9.1",
     "one-axis-stage>=0.3.0",
 ]
 docs = [
