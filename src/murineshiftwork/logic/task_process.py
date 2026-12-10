@@ -452,6 +452,16 @@ class TaskProcess:
         append_acquisition_to_session(
             _container, self.session_paths["session_basename"]
         )
+        _host_info = self.input_kwargs.get("host_session_info")
+        if _host_info is not None:
+            from murineshiftwork.hardware.host_observer import observe_host
+
+            observe_host(
+                _container,
+                _host_info,
+                observer=self.session_paths["session_basename"],
+                url=(self.input_kwargs.get("host_session_target") or {}).get("url", ""),
+            )
         # Acquisition-level provenance so a loaded acquisition is self-describing:
         # the task schema version (which evaluator produced its trials) and the reward
         # config. Both follow the acquisition, so they live on the acquisition manifest.
@@ -587,6 +597,18 @@ class TaskProcess:
                 finalize_acquisition_in_session(
                     _container, self.session_paths["session_basename"], status=status
                 )
+                _host_info = self.input_kwargs.get("host_session_info")
+                if _host_info is not None:
+                    from murineshiftwork.hardware.host_observer import (
+                        end_host_observation,
+                    )
+
+                    end_host_observation(
+                        _container,
+                        _host_info,
+                        observer=self.session_paths["session_basename"],
+                        target=self.input_kwargs.get("host_session_target"),
+                    )
         finally:
             # Always finalise the trial-data write + tear down hardware, even if a post-hook or the
             # acquisition finalise raised: a session must not end with its df unflushed or a device

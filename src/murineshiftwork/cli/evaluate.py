@@ -751,6 +751,9 @@ def _resolve_host_session(args_dict: dict) -> None:
 
     args_dict["linked_to"] = info.session_name
     args_dict["host_session_info"] = info
+    from murineshiftwork.hardware.host_observer import host_target
+
+    args_dict["host_session_target"] = host_target(session_type, url)
     logging.info(
         "Host session attached [%s]: session=%r subject=%r",
         info.backend,
