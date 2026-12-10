@@ -191,3 +191,12 @@ def test_older_host_plugin_without_subject_still_attaches(oe_host):
     args = _resolve({"host_flag": "openephys:oe-host.example", "subject": "m1"})
     assert _OEHost.attached == [{"subject": None}]
     assert args["linked_to"] == "m1__20260101_000000"
+
+
+def test_attached_run_keeps_the_host_to_ask_at_the_end(oe_host):
+    oe_host(_OEHost)
+    args = _resolve({"host_flag": "openephys:oe-host.example", "subject": "m1"})
+    assert args["host_session_target"] == {
+        "type": "openephys",
+        "url": "oe-host.example",
+    }
