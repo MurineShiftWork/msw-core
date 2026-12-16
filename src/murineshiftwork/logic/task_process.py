@@ -173,6 +173,9 @@ def _guard_shutdown_from_ctrl_c() -> None:
     signal.signal(signal.SIGINT, _on_ctrl_c)
 
 
+_session_yaml_lock = threading.Lock()
+
+
 def update_session_yaml(session_file_path, **sections):
     """Add or update top-level sections in .msw.session.yaml.
 
@@ -183,19 +186,21 @@ def update_session_yaml(session_file_path, **sections):
     """
     yaml_path = str(msw_file(session_file_path, "session.yaml"))
     p = Path(yaml_path)
-    if p.exists():
-        data = yaml.safe_load(p.read_text()) or {}
-    else:
-        data = {"msw_format_version": 2}
-    data.update(_strip_unserializable(sections))
-    with atomic_open_w(yaml_path) as f:
-        yaml.safe_dump(
-            data,
-            f,
-            default_flow_style=False,
-            allow_unicode=True,
-            sort_keys=False,
-        )
+    # the task thread and the operator's stop both update the file
+    with _session_yaml_lock:
+        if p.exists():
+            data = yaml.safe_load(p.read_text()) or {}
+        else:
+            data = {"msw_format_version": 2}
+        data.update(_strip_unserializable(sections))
+        with atomic_open_w(yaml_path) as f:
+            yaml.safe_dump(
+                data,
+                f,
+                default_flow_style=False,
+                allow_unicode=True,
+                sort_keys=False,
+            )
 
 
 # A failing relay is logged on the first drop and then once every N drops, so a down monitor
@@ -876,8 +881,32 @@ class TaskProcess:
             )
             _guard_shutdown_from_ctrl_c()
         if self.task_runner is not None and self.is_running():
+            self._record_operator_stop()
             self.task_runner.stop()
             if self.bpod is not None:
                 with contextlib.suppress(Exception):
                     self.bpod.stop_trial()
             logging.debug("Task stopped.")
+
+    def _record_operator_stop(self) -> None:
+        """Note in session.yaml when the operator stopped, and which Bpod trial ran.
+
+        ``bpod_trial`` is the 1-based number of the Bpod trial running at the stop
+        (barcode trials count), the one the stop aborts. With ``requested_at`` it
+        accounts for the aborted trial's sync edges. The first stop only.
+        """
+        if getattr(self, "_operator_stop_recorded", False):
+            return
+        self._operator_stop_recorded = True
+        path = (getattr(self, "session_paths", None) or {}).get("session_file_path")
+        if not path:
+            return
+        from datetime import datetime
+
+        record: dict = {"requested_at": datetime.now(UTC).isoformat()}
+        with contextlib.suppress(Exception):
+            record["bpod_trial"] = len(self.bpod.session.trials)
+        try:
+            update_session_yaml(path, operator_stop=record)
+        except Exception:  # noqa: BLE001 - bookkeeping never blocks a stop
+            logging.warning("operator stop not recorded in session.yaml", exc_info=True)
