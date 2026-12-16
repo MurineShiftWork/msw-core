@@ -39,3 +39,30 @@ def test_stop_task_announces_once(restore_sigint, caplog):
         tp.stop_task()
     assert caplog.text.count("Session end requested") == 1
     assert signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+
+
+def test_stop_records_when_and_which_trial(restore_sigint, tmp_path):
+    import yaml
+
+    from murineshiftwork.hardware.bpod.sim import SimBpod
+
+    class _Running:
+        def is_alive(self):
+            return True
+
+        def stop(self):
+            pass
+
+    tp = TaskProcess.__new__(TaskProcess)
+    tp.task_runner = _Running()
+    tp.bpod = SimBpod()
+    tp.bpod.open()
+    tp.bpod.session.trials.extend(["barcode", "trial 1", "trial 2"])
+    tp.session_paths = {"session_file_path": str(tmp_path / "s1__20260101_000000")}
+    tp.stop_task()
+    tp.stop_task()
+
+    (path,) = tmp_path.glob("*session.yaml")
+    stop = yaml.safe_load(path.read_text())["operator_stop"]
+    assert stop["bpod_trial"] == 3
+    assert stop["requested_at"]
