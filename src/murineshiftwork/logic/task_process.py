@@ -206,6 +206,7 @@ def update_session_yaml(session_file_path, **sections):
 # A failing relay is logged on the first drop and then once every N drops, so a down monitor
 # is visible in the session log without flooding it at trial rate.
 RELAY_DROP_LOG_EVERY = 100
+RELAY_STOP_TIMEOUT_S = 5.0
 
 
 class TaskFailedError(RuntimeError):
@@ -701,10 +702,36 @@ class TaskProcess:
             # Injected/legacy bpod handle we do not own a manager for.
             self.bpod.close_safely()
             self.serial_is_open = False
-        if self._relay_queue is not None:
+        self._stop_relay()
+
+    def _stop_relay(self) -> None:
+        """Stop the trial relay within ``RELAY_STOP_TIMEOUT_S``; leftover events are dropped.
+
+        The relay is fire and forget (the trial data is on disk), so a backlog or a
+        slow endpoint must not hold the run open: the relay gets the stop marker,
+        then a bounded wait, then is terminated. The queue's feeder thread is not
+        joined at exit, so events still buffered never block the interpreter.
+        """
+        queue, proc = self._relay_queue, self._relay_proc
+        self._relay_queue = self._relay_proc = None
+        if queue is None:
+            return
+        with contextlib.suppress(Exception):
+            queue.put(None, timeout=1.0)
+        if proc is not None:
             with contextlib.suppress(Exception):
-                self._relay_queue.put_nowait(None)
-            self._relay_queue = None
+                proc.join(timeout=RELAY_STOP_TIMEOUT_S)
+                if proc.is_alive():
+                    logging.warning(
+                        "Monitor relay did not finish in %.0f s; queued trial events "
+                        "are dropped (the trial data is on disk).",
+                        RELAY_STOP_TIMEOUT_S,
+                    )
+                    proc.terminate()
+                    proc.join(timeout=1.0)
+        with contextlib.suppress(Exception):
+            queue.cancel_join_thread()
+            queue.close()
 
     def _open_devices(self, require_bpod: bool):
         """Open this run's declared devices, now that the session folder exists.
