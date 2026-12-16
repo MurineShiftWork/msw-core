@@ -187,3 +187,31 @@ def test_task_process_starts_the_relay_when_a_server_is_configured(
     assert tp.input_kwargs["relay_queue"] is tp._relay_queue
     tp.exit_safely()
     assert tp._relay_queue is None
+
+
+def _never_reads(_q):
+    import time
+
+    time.sleep(60)
+
+
+def test_exit_does_not_wait_for_a_stuck_relay(monkeypatch):
+    import time
+
+    import murineshiftwork.logic.task_process as tp_mod
+
+    monkeypatch.setattr(tp_mod, "RELAY_STOP_TIMEOUT_S", 0.5)
+    q = multiprocessing.Queue(maxsize=3)
+    for i in range(3):
+        q.put_nowait({"trial": i})  # full: the stop marker does not fit
+    proc = multiprocessing.Process(target=_never_reads, args=(q,), daemon=True)
+    proc.start()
+
+    tp = TaskProcess.__new__(TaskProcess)
+    tp._relay_queue, tp._relay_proc = q, proc
+    t0 = time.monotonic()
+    tp._stop_relay()
+
+    assert time.monotonic() - t0 < 5
+    assert not proc.is_alive()
+    assert tp._relay_queue is None and tp._relay_proc is None
