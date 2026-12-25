@@ -54,8 +54,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      # The integration branch builds on the unreleased schema 3 config models: install
-      # them over the synced env (CI only; the package metadata keeps the released pins).
+      # The integration branch tracks the schema 3 config models at their branch head:
+      # install them over the synced env (CI only; the package floors name the latest
+      # pre-release).
       - name: Install the integration-branch dependencies
         if: github.base_ref == 'ft/config-v3' || github.ref == 'refs/heads/ft/config-v3'
         run: |
