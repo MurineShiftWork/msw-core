@@ -36,7 +36,7 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }} · ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if: github.event_name == 'pull_request'
+    if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/ft/config-v3')
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +57,7 @@ jobs:
       # The integration branch builds on the unreleased schema 3 config models: install
       # them over the synced env (CI only; the package metadata keeps the released pins).
       - name: Install the integration-branch dependencies
-        if: github.base_ref == 'ft/config-v3'
+        if: github.base_ref == 'ft/config-v3' || github.ref == 'refs/heads/ft/config-v3'
         run: |
           git config --global core.longpaths true
           uv pip install "msw-io @ git+https://github.com/MurineShiftWork/msw-io.git@ft/config-v3"
