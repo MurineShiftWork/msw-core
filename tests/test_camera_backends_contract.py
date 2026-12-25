@@ -130,7 +130,7 @@ class FakeConductor:
 
 
 def test_rce_backend_gets_the_run_data_dir(tmp_path, session_paths):
-    msw = pytest.importorskip("rpi_camera_ensemble.integrations.msw")
+    msw = pytest.importorskip("msw_rce.backend")
     ensemble = tmp_path / "pupil.yaml"
     ensemble.write_text(
         yaml.safe_dump(
@@ -159,10 +159,16 @@ def test_rce_backend_gets_the_run_data_dir(tmp_path, session_paths):
     assert conductor.config.data_dir == Path(out_path)
     assert _peer_statuses(session_paths) == {"rce": "complete"}
     [record] = read_cameras_record(session_paths["session_folder"]).groups
-    assert (record.backend_version, record.acq_type) == (msw.__version__, "video_rce")
+    assert (record.backend_version, record.acq_type) == (
+        msw.RceBackend.version,
+        "video_rce",
+    )
     [unit] = record.units
     assert (unit.name, unit.hw_id, unit.state) == ("eye", "pi-eye.example", "stopped")
-    assert unit.extra["acquisition_name"] == session_paths["session_basename"]
+    # the agents record into the camera acquisition, not the behaviour one
+    assert unit.extra["acquisition_name"] != session_paths["session_basename"]
+    assert "video_rce" in unit.extra["acquisition_name"]
+    assert unit.extra["acquisition_path"].endswith(unit.extra["acquisition_name"])
 
 
 # --- flir_bonsai ---
