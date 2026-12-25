@@ -390,7 +390,11 @@ class Migrator:
                 )
 
     def build_cameras(self, where: str, spec: Mapping) -> dict:
-        """A cameras device: one group per v2 camera group, a file reference inlined."""
+        """A cameras device: one group per v2 camera group.
+
+        A backend's config file stays a reference in that group's ``settings``; the
+        backend's claim declares it as a file field, inlined at resolve.
+        """
         backend = spec.get("backend", "rce")
         group: dict[str, Any] = {
             "name": spec.get("group") or backend,
@@ -408,7 +412,7 @@ class Migrator:
                 self.refuse(
                     f"{where}: camera config {ref!r} must be relative to the tree"
                 )
-            out["config"] = ref
+            settings["config"] = ref
             if not (self.root / ref).is_file():
                 self.refuse(f"{where}: camera config {ref!r} not in the v2 tree")
             else:
@@ -666,12 +670,6 @@ class Migrator:
             for n in names:
                 part = devices.get(n) or {}
                 device["groups"] += copy.deepcopy(part.get("groups") or [])
-                if part.get("config"):
-                    if "config" in device:
-                        self.refuse(
-                            f"machines.{machine_name}: {combined}: two camera config files"
-                        )
-                    device["config"] = part["config"]
             devices[combined] = device
             self.note(
                 f"machines.{machine_name}.devices.{combined}: groups of {names} as one device (a setup uses one cameras device)"
