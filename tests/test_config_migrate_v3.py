@@ -183,6 +183,7 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
         "tasks": {"task-a": {"reward": {"amount": 2.5, "unit": "ul"}}}
     }
     assert subject.identity.registered is None
+    assert subject.identity.subject_id == SUBJECT.split("_")[0]
     assert subject.state.tasks == {"task-a": {"level": 3}}
 
     valve = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration

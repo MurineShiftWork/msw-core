@@ -15,8 +15,9 @@ Where each v2 file lands:
   ``setups.<s>.settings`` gives win.
 - **Task overlays** become ``tasks/<t>.yaml`` (settings and modes), plus the map's role
   maps. Tasks that become procedures go to ``procedures/<p>.yaml`` from the map.
-- **Subjects** become ``subjects/<s>.yaml`` (identity, settings) and, when they hold
-  task state, ``subjects/<s>.state.yaml``, a fragment of the same subject.
+- **Subjects** become ``subjects/<s>.yaml`` (identity with the subject id read from
+  the key, settings) and, when they hold task state, ``subjects/<s>.state.yaml``, a
+  fragment of the same subject.
 - **Host values** (executable paths, service addresses) go to ``host/<machine>.yaml``,
   the content of that machine's host file; they are never written into the tree.
 
@@ -875,6 +876,7 @@ class Migrator:
     def build_subjects(self) -> dict[str, tuple[dict, dict]]:
         out: dict[str, tuple[dict, dict]] = {}
         from murineshiftwork.config.ids import check_subject_key
+        from murineshiftwork.namespace.paths import parse_subject
 
         files = self.v2_files("subjects")
         extra: set[str] = set()
@@ -903,6 +905,8 @@ class Migrator:
                     f"{where}: name {v2.get('name')!r} differs from the file name"
                 )
             identity: dict[str, Any] = {}
+            if not name.startswith("_"):
+                identity["subject_id"] = parse_subject(name)["subject_id"]
             for key in ("registered", "project", "experiment", "comment", "aliases"):
                 if key in v2:
                     identity[key] = v2[key]
