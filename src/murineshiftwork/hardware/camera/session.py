@@ -394,6 +394,7 @@ class CameraSession:
                     basename=str(paths["session_basename"]),
                     host_relpath=posix_relpath(sp["session_folder_relative"]),
                     host_name=str(sp["session_basename"]),
+                    relpath=posix_relpath(paths["session_folder_relative"]),
                 )
         except BaseException:
             self.stop("camera start failed")
