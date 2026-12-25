@@ -275,9 +275,12 @@ def _camera_args(view: RunView) -> tuple[dict, dict]:
     dev = view.entity("cameras") or {}
     groups = []
     for group in dev.get("groups") or []:
-        settings = expand(dict(group.get("settings") or {}), view.host_paths)
-        if group.get("backend") == "rce" and isinstance(dev.get("config"), Mapping):
-            settings["config"] = dev["config"]["file"]
+        settings = dict(group.get("settings") or {})
+        # a config file is inlined when its backend's claim is installed
+        inlined = settings.get("config")
+        if isinstance(inlined, Mapping) and "file" in inlined:
+            settings["config"] = inlined["file"]
+        settings = expand(settings, view.host_paths)
         spec = {k: v for k, v in group.items() if k != "settings"}
         groups.append(CameraGroup(**spec, settings=settings))
     record = get(view.settings, ["cameras", "record"])
