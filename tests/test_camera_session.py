@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 import yaml
@@ -198,6 +198,8 @@ def test_start_and_stop_one_group(session_paths, caplog):
     assert target.basename == expected["session_basename"]
     assert target.host_relpath == session_paths["session_folder_relative"]
     assert target.host_name == session_paths["session_basename"]
+    assert target.relpath == str(expected["session_folder_relative"])
+    assert Path(session_paths["basepath"], target.relpath) == Path(target.acqdir)
     assert Path(target.acqdir).is_dir()
     assert stop == ("stop", "completed") and close == ("close",)
 
@@ -517,6 +519,8 @@ def test_make_camera_client_warns_and_drives_one_group(session_paths):
     client.stop()
     calls = [c[0] for c in by_backend("video_flir").calls]
     assert calls == ["configure", "preflight", "start", "stop", "close"]
+    target = by_backend("video_flir").calls[2][1]
+    assert target.relpath == str(paths["session_folder_relative"])
     assert peers(session_paths)[paths["session_basename"]]["status"] == "complete"
     assert read_cameras_record(session_paths["session_folder"]).groups[0].units
 
@@ -800,3 +804,5 @@ def test_target_host_relpath_from_a_windows_host(session_paths):
     target = by_backend("video_flir").calls[2][1]
     assert "\\" not in target.host_relpath
     assert target.host_relpath == str(session_paths["session_folder_relative"])
+    assert "\\" not in target.relpath
+    assert target.relpath.startswith(str(PurePosixPath(target.host_relpath).parent))

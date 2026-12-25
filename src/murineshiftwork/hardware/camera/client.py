@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from msw_plugin_api.camera import CameraConfigError, CameraTarget
@@ -70,11 +70,19 @@ class LegacyCameraClient:
         basename: str = "",
         **_: Any,
     ) -> None:
+        host_relpath = posix_relpath(acquisition_path)
+        # the camera acquisition sits next to the behaviour one in the session container
+        relpath = (
+            str(PurePosixPath(host_relpath).parent / Path(acqdir).name)
+            if host_relpath and acqdir
+            else ""
+        )
         self._target = CameraTarget(
             acqdir=acqdir,
             basename=basename,
-            host_relpath=posix_relpath(acquisition_path),
+            host_relpath=host_relpath,
             host_name=acquisition_name,
+            relpath=relpath,
         )
         # the behaviour acquisition sits next to the camera one in the session container
         if acqdir and acquisition_name:
