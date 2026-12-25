@@ -728,7 +728,7 @@ def test_started_anchor_after_the_backend_returned(session_paths):
 
 def test_backend_that_cannot_be_imported_names_what_to_install(monkeypatch):
     class _Broken:
-        name, value = "rce", "rpi_camera_ensemble.integrations.msw:RceBackend"
+        name, value = "rce", "msw_rce.backend:RceBackend"
 
         def load(self):
             raise ModuleNotFoundError("No module named 'aiohttp'")
@@ -738,7 +738,7 @@ def test_backend_that_cannot_be_imported_names_what_to_install(monkeypatch):
         CameraSession([pupil()]).open()
     msg = str(exc.value)
     assert "cannot be imported (No module named 'aiohttp')" in msg
-    assert "rpi-camera-ensemble[msw]>=0.9.0" in msg
+    assert "msw-rce" in msg
 
 
 def test_an_interrupted_stop_never_retried_stays_failed(session_paths):

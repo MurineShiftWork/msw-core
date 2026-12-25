@@ -253,7 +253,7 @@ def test_missing_backend_names_what_to_install(tmp_path, installed):
         preflight_hardware_check(d)  # the always group starts without video
     msg = str(exc.value)
     assert "camera group 'pupil': camera backend 'rce' is not installed" in msg
-    assert "rpi-camera-ensemble[msw]>=0.9.0" in msg and "murineshiftwork[rce]" in msg
+    assert "msw-rce" in msg and "murineshiftwork[rce]" in msg
 
 
 def test_video_backend_is_not_checked_without_video(tmp_path, installed):
