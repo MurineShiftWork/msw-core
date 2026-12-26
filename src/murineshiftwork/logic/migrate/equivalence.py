@@ -226,6 +226,9 @@ class Equivalence:
         self._unreached_paths: dict[str, set] = defaultdict(set)
         loader = file_reference_loader(self.root)
         self.load_reference = cache(loader)
+        from murineshiftwork.config.claims import claim_set
+
+        self.claims = claim_set()  # discovered once, not per resolve
 
     def _augment(self) -> Any:
         """The document with the package modes and requires of tasks and procedures."""
@@ -255,50 +258,81 @@ class Equivalence:
 
     # ---------------------------------------------------------------- one record
 
+    def skip_reason(self, combo: Mapping) -> str | None:
+        """Why a baseline combination is not resolved against this tree, if it is not."""
+        if combo["setup"] in self.excluded_setups:
+            return "excluded setup"
+        if combo["subject"] in self.excluded_subjects:
+            return "excluded subject"
+        if combo["subject"] not in self.document.subjects:
+            return "subject not in the schema 3 tree"
+        if combo["setup"] not in self.document.setups:
+            return "setup not in the schema 3 tree"
+        if combo["task"] not in self.packages:
+            return "task not in the alias table"
+        return None
+
+    def request(self, combo: Mapping, run_id: str | None = None) -> Any:
+        """The schema 3 request for a baseline combination.
+
+        v2 ran procedures as tasks with a subject; schema 3 runs them without one.
+        """
+        from murineshiftwork.config import RunRequest
+
+        task, mode = combo["task"], combo["mode"] or None
+        kw = {"run_id": run_id} if run_id else {}
+        proc = self.table.procedure(task)
+        if proc:
+            return RunRequest.procedure_run(combo["setup"], proc, preset=mode, **kw)
+        return RunRequest.session(
+            combo["setup"], combo["subject"], task, mode=mode, **kw
+        )
+
+    def resolve_combo(self, combo: Mapping, run_id: str | None = None) -> Any:
+        """Resolve a baseline combination with its task package's level 0.
+
+        Raises:
+            ConfigError: the tree refuses the run.
+        """
+        from murineshiftwork.config import resolve
+
+        pkg = self.packages[combo["task"]]
+        request = self.request(combo, run_id)
+        if request.kind == "procedure":
+            return resolve(
+                self.document,
+                request,
+                package_defaults=pkg.settings,
+                package_presets=pkg.modes,
+                load_reference=self.load_reference,
+                claims=self.claims,
+            ).run
+        return resolve(
+            self.document,
+            request,
+            package_defaults=pkg.settings,
+            task_version=pkg.version,
+            known_tasks=[t for t in self.table.tasks() if not self.table.procedure(t)],
+            load_reference=self.load_reference,
+            claims=self.claims,
+        ).run
+
     def compare(self, record: Mapping) -> tuple[str, list[Diff]]:
         """Return ('skip:<why>' | 'ok', diffs) for one baseline record."""
-        from murineshiftwork.config import ConfigError, RunRequest, resolve
+        from murineshiftwork.config import ConfigError
         from murineshiftwork.config.frozen import thaw
 
         combo = record["combination"]
-        task, mode = combo["task"], combo["mode"] or None
-        setup, subject = combo["setup"], combo["subject"]
-        if setup in self.excluded_setups:
-            return "skip:excluded setup", []
-        if subject in self.excluded_subjects:
-            return "skip:excluded subject", []
-        if subject not in self.document.subjects:
-            return "skip:subject not in the schema 3 tree", []
-        if setup not in self.document.setups:
-            return "skip:setup not in the schema 3 tree", []
-        if task not in self.packages:
-            return "skip:task not in the alias table", []
-        pkg = self.packages[task]
-        proc = self.table.procedure(task)
+        task = combo["task"]
+        why = self.skip_reason(combo)
+        if why:
+            return f"skip:{why}", []
         try:
-            if proc:
-                # v2 ran these as tasks with a subject; schema 3 runs them without one
-                run = resolve(
-                    self.document,
-                    RunRequest.procedure_run(setup, proc, preset=mode),
-                    package_defaults=pkg.settings,
-                    package_presets=pkg.modes,
-                    load_reference=self.load_reference,
-                ).run
-            else:
-                run = resolve(
-                    self.document,
-                    RunRequest.session(setup, subject, task, mode=mode),
-                    package_defaults=pkg.settings,
-                    task_version=pkg.version,
-                    known_tasks=[
-                        t for t in self.table.tasks() if not self.table.procedure(t)
-                    ],
-                    load_reference=self.load_reference,
-                ).run
+            run = self.resolve_combo(combo)
         except ConfigError as exc:
             return "ok", [Diff(key=type(exc).__name__, kind="refused", v3=str(exc))]
-        machine = self.document.setups[setup].machine
+        pkg = self.packages[task]
+        machine = self.document.setups[combo["setup"]].machine
         view = RunView(
             task=task,
             settings=thaw(run.settings),

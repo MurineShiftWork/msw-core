@@ -180,3 +180,118 @@ def run_config_equivalence(
     if not report:
         print(text)
     sys.exit(EXIT_OK if result.ok else EXIT_FINDINGS)
+
+
+def _resolver(map_file: str, aliases_file: str, task_dirs: list[str] | None) -> Any:
+    """``path -> Equivalence`` with the map, aliases and task packages read once."""
+    import logging
+
+    from murineshiftwork.logic.migrate import equivalence as eq
+
+    map_data = _read(map_file, "migration map")
+    aliases = _read(aliases_file, "alias table")
+    found = eq.find_task_dirs([Path(p) for p in task_dirs or []])
+    logging.getLogger().setLevel(logging.ERROR)  # valve fit extrapolation warnings
+
+    def make(root: Path) -> Any:
+        if not (Path(root) / "setups").is_dir():
+            print(
+                f"Error: {root!s} is not a schema 3 tree (no setups/)", file=sys.stderr
+            )
+            sys.exit(EXIT_USAGE)
+        checker = eq.Equivalence(Path(root), map_data, aliases, found)
+        if checker.problems:
+            for line in checker.problems:
+                print(f"PACKAGE: {line}", file=sys.stderr)
+            sys.exit(EXIT_USAGE)
+        return checker
+
+    return make
+
+
+def run_config_diff(
+    before: str = "",
+    after: str = "",
+    baseline: str = "",
+    map_file: str = "",
+    aliases_file: str = "",
+    task_dirs: list[str] | None = None,
+    as_json: str = "",
+    **kwargs: Any,
+) -> None:
+    """Handler for ``msw config diff``."""
+    _need_schema3()
+    from collections import Counter
+
+    from murineshiftwork.logic.migrate import impact
+
+    make = _resolver(map_file, aliases_file, task_dirs)
+    diffs = impact.diff_trees(
+        make(Path(before)), make(Path(after)), impact.combinations(Path(baseline))
+    )
+    counts = Counter(d.skipped and "skipped" or d.diff.status for d in diffs)
+    moved = [d for d in diffs if d.diff is not None and d.diff.status != "same"]
+    moved = [d for d in moved if d.diff.status != "refused"]
+    for d in moved:
+        where = " ".join(f"{k}={d.combo.get(k)}" for k in impact.COMBO_KEYS)
+        print(f"{d.diff.status}: {where}")
+        for c in d.diff.changes:
+            print(f"  {c.pointer}: {c.before!r} -> {c.after!r}")
+        if d.diff.error:
+            print(f"  {d.diff.error}")
+    print(", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    if as_json:
+        Path(as_json).write_text(
+            json.dumps(
+                [
+                    {
+                        **d.combo,
+                        "status": d.diff.status,
+                        "error": d.diff.error,
+                        "changes": [
+                            {"pointer": c.pointer, "before": c.before, "after": c.after}
+                            for c in d.diff.changes
+                        ],
+                    }
+                    for d in moved
+                ],
+                indent=2,
+                default=str,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    sys.exit(EXIT_FINDINGS if moved else EXIT_OK)
+
+
+def run_config_edits(
+    tree: str = "",
+    edits_file: str = "",
+    baseline: str = "",
+    map_file: str = "",
+    aliases_file: str = "",
+    task_dirs: list[str] | None = None,
+    every: bool = False,
+    **kwargs: Any,
+) -> None:
+    """Handler for ``msw config edits``."""
+    _need_schema3()
+    from murineshiftwork.logic.migrate import impact
+
+    edits = _read(edits_file, "edit list")
+    if not isinstance(edits, list) or not edits:
+        print(f"Error: {edits_file!r} holds no list of edits", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    make = _resolver(map_file, aliases_file, task_dirs)
+    results = impact.check_edits(
+        Path(tree), edits, impact.combinations(Path(baseline)), make, every=every
+    )
+    for r in results:
+        print(f"{'ok  ' if r.ok else 'FAIL'} {r.name}: {r.changed} runs changed")
+        for problem in r.problems[:20]:
+            print(f"     {problem}")
+        if len(r.problems) > 20:
+            print(f"     ... {len(r.problems) - 20} more")
+    failed = sum(not r.ok for r in results)
+    print(f"{len(results) - failed} of {len(results)} edits as expected")
+    sys.exit(EXIT_FINDINGS if failed else EXIT_OK)
