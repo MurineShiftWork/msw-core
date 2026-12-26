@@ -213,9 +213,12 @@ def test_an_unclaimed_section_refuses_the_run(tmp_path: Path) -> None:
         bind(run, _host(), simulate=True, claims=bare)
 
 
-def test_host_services_must_be_declared_by_the_machine(run: Any) -> None:
-    with pytest.raises(BindError, match="services.oe: the machine declares no such"):
-        bind(run, _host(services={"oe": {"url": "x"}}), simulate=True, claims=CLAIMS)
+def test_a_host_service_the_machine_does_not_declare_is_left_out(run: Any) -> None:
+    bound = bind(
+        run, _host(services={"oe": {"url": "x"}}), simulate=True, claims=CLAIMS
+    )
+    assert "oe" not in bound.services
+    assert any("services.oe: not used" in w for w in bound.warnings)
 
 
 def test_an_undefined_path_refuses_the_run(run: Any) -> None:

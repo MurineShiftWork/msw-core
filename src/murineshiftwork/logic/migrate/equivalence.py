@@ -143,6 +143,8 @@ class Package:
     version: int | None
     session_type: str | None
     problems: list[str]
+    found: bool = True
+    """Whether a package ``task.yaml`` was found (else level 0 is empty)."""
     v2_keys: dict[str, frozenset[str]] = field(default_factory=dict)
     """Dotted v2 keys the package's ``task.yaml`` declares: ``""`` for ``default``,
     each mode by name (every parent of a key is listed too)."""
@@ -192,6 +194,7 @@ def load_package(
         version=int(version) if version is not None else None,
         session_type=raw.get("session_type"),
         problems=problems,
+        found=task_dir is not None,
         v2_keys={
             "": _dotted_keys(raw.get("default")),
             **{str(m): _dotted_keys(b) for m, b in (raw.get("mode") or {}).items()},
