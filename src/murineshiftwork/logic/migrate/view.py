@@ -261,15 +261,8 @@ def _task_version(bind: Mapping, view: RunView) -> Any:
     return view.package.get("version") or None
 
 
-def _camera_args(view: RunView) -> tuple[dict, dict]:
-    """Run the v2 camera resolution on the schema 3 cameras device."""
-    from types import SimpleNamespace
-
-    from murineshiftwork.cli.evaluate import (
-        _resolve_camera_failure,
-        _resolve_camera_groups,
-        _resolve_record_cameras,
-    )
+def v2_camera_groups(view: RunView) -> list[Any]:
+    """The schema 3 cameras device of the run as v2 camera groups."""
     from murineshiftwork.logic.config.models import CameraGroup
 
     dev = view.entity("cameras") or {}
@@ -283,6 +276,54 @@ def _camera_args(view: RunView) -> tuple[dict, dict]:
         settings = expand(settings, view.host_paths)
         spec = {k: v for k, v in group.items() if k != "settings"}
         groups.append(CameraGroup(**spec, settings=settings))
+    return groups
+
+
+def v2_task_settings(
+    table: Any, view: RunView, present: Callable[[str, Alias], bool] | None = None
+) -> dict[str, Any]:
+    """The v2 task settings of the run: every key of the task's alias table that has
+    a value, read backwards through the table as :func:`v2_value` reads one.
+
+    ``settings.*`` keys are flat (v2 injected them under the dotted name); any other
+    dotted key is a path into nested settings. Keys of the run (``run.*``) are not
+    task settings.
+    """
+    out: dict[str, Any] = {}
+    entries = table.entries(view.task)
+    for key in sorted(entries, key=lambda k: k.count(".")):
+        alias = entries[key]
+        if key.startswith("run.") or alias.status == "dropped":
+            continue
+        if present is not None and not present(key, alias):
+            continue
+        value = v2_value(alias, "", view)
+        if value is ABSENT:
+            continue
+        if key.startswith("settings."):
+            out[key] = value
+            continue
+        node = out
+        parts = key.split(".")
+        for part in parts[:-1]:
+            if not isinstance(node.get(part), dict):
+                node[part] = {}
+            node = node[part]
+        node[parts[-1]] = value
+    return out
+
+
+def _camera_args(view: RunView) -> tuple[dict, dict]:
+    """Run the v2 camera resolution on the schema 3 cameras device."""
+    from types import SimpleNamespace
+
+    from murineshiftwork.cli.evaluate import (
+        _resolve_camera_failure,
+        _resolve_camera_groups,
+        _resolve_record_cameras,
+    )
+
+    groups = v2_camera_groups(view)
     record = get(view.settings, ["cameras", "record"])
     patched: dict[str, Any] = {}
     if isinstance(record, Mapping):

@@ -601,6 +601,12 @@ def _resolve_record_cameras(args_dict: dict, patched: dict) -> None:
         return
     if value is None:
         return
+    if args_dict.get("simulate") and not args_dict.get("camera_groups"):
+        # a simulated run starts no camera, so there is nothing to narrow
+        logging.info(
+            "simulate: no cameras; %s=%r not applied", RECORD_CAMERAS_KEY, value
+        )
+        return
     narrowed, recorded = resolve_record_cameras(
         args_dict.get("camera_groups") or [], value
     )
@@ -843,4 +849,117 @@ def evaluate_args(args_dict=None):
         json_dumps_type_safe(args_dict.get("settings.task.patched", {})),
     )
 
+    return args_dict
+
+
+def check_v3_args(args_dict: dict) -> None:
+    """Refuse what ``--v3`` does not run yet, before anything starts.
+
+    Raises:
+        ValueError: ``-ts``, no setup or migrate dir, a non-test subject, or a
+            calibration task.
+    """
+    if args_dict.get("task_settings_overrides"):
+        raise ValueError(
+            "-ts is not available with --v3: set the value in the config tree or in "
+            "an extra file (--v3-file)"
+        )
+    if not args_dict.get("setup"):
+        raise ValueError("--setup is required with --v3")
+    if not str(args_dict.get("subject", "")).startswith("_test_"):
+        raise ValueError(
+            "--v3 runs test subjects (_test_*) only: subject state is not yet "
+            "written in schema 3, and the v2 state store would write into the tree"
+        )
+    if str(args_dict.get("task", "")).startswith("_calibration"):
+        raise ValueError(
+            "--v3 does not run calibration tasks yet: they write the v2 setup file; "
+            "calibrate with the v2 config until the schema 3 calibration writer exists"
+        )
+    if not args_dict.get("v3_migrate"):
+        raise ValueError(
+            "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
+        )
+
+
+def evaluate_args_v3(args_dict: dict) -> dict:
+    """``evaluate_args`` for a schema 3 config (``msw run --v3 ROOT``).
+
+    Resolves and binds the run (``logic/run_v3.py``), then fills the same keys
+    ``evaluate_args`` fills, from the bound run instead of the v2 files; the v2 code
+    derives ports, stage, scale and camera arguments from the setup built from it.
+    """
+    from murineshiftwork.logic.config.models import SubjectConfig
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    check_v3_args(args_dict)
+    args_dict["host_name"] = get_host_name()
+    args_dict["host_ip"] = get_host_ip()
+    args_dict["original"] = args_dict.copy()
+    args_dict = _evaluate_log_level(args_dict=args_dict)
+    args_dict = _evaluate_task(args_dict=args_dict)
+    args_dict = _evaluate_metadata(args_dict=args_dict)
+    setup_logging(
+        level=args_dict["log_level"],
+        log_file=args_dict["log_file"],
+        task=args_dict.get("task", ""),
+        subject=args_dict.get("subject", ""),
+        setup=args_dict.get("setup", ""),
+    )
+    config = V3Config(
+        args_dict["config_v3"],
+        args_dict["v3_migrate"],
+        extra_files=args_dict.get("v3_files") or [],
+    )
+    prepared = config.prepare(
+        args_dict["setup"],
+        args_dict["subject"],
+        args_dict["task"],
+        args_dict.get("task_mode") or None,
+        simulate=bool(args_dict.get("simulate")),
+    )
+    for warning in prepared.bound.warnings:
+        if not any(
+            v.stale and warning.startswith(f"valve {n}:")
+            for n, v in prepared.bound.valves.items()
+        ):
+            logging.warning("bind: %s", warning)  # stale valves: v2 warns below
+    pkg = config.bridge.packages[args_dict["task"]]
+
+    args_dict["config_dir"] = str(config.root)
+    args_dict["out_path"] = prepared.bound.paths.get("data") or resolve_data_dir(
+        cli_override=args_dict.get("out_path", "")
+    )
+    for key, default in (
+        ("calibration_file_liquid", DEFAULT_CALIBRATION_FILE_LIQUID),
+        ("calibration_file_sound", DEFAULT_CALIBRATION_FILE_SOUND),
+    ):
+        args_dict[key] = validate_config_file_path(
+            config_file=args_dict.get(key, default), default_dir=args_dict["config_dir"]
+        )
+    from murineshiftwork.namespace.paths import _KNOWN_ACQ_TYPES
+
+    args_dict["acq_type"] = (
+        pkg.session_type if pkg.session_type in _KNOWN_ACQ_TYPES else "msw"
+    )
+    args_dict["session_type"] = args_dict.get("session_type") or ""
+    args_dict["session_version"] = pkg.version
+    args_dict["setup_config"] = prepared.setup
+    args_dict["subject_config"] = SubjectConfig(name=args_dict["subject"])
+    args_dict["settings.stage"] = {}
+
+    patched = {**_extra_injections_from_args(args_dict), **prepared.settings}
+    args_dict["settings.task.patched"] = patched
+    args_dict["settings.task.provenance"] = {k: "schema 3" for k in patched}
+    _resolve_setup_config_ports(args_dict, prepared.setup, patched)
+    bound = prepared.bound
+    patched["valve_s_for_ul"] = bound.valve_s_for_ul  # the bound, checked fits
+    _resolve_camera_failure(args_dict, prepared.setup)
+    _resolve_record_cameras(args_dict, patched)
+    _resolve_host_session(args_dict)
+    args_dict["v3_prepared"] = prepared
+    run_context = RunContext.from_args_dict(args_dict)
+    args_dict["run_context"] = run_context
+    args_dict["execution_config"] = run_context.to_execution_config()
+    preflight_hardware_check(args_dict)
     return args_dict

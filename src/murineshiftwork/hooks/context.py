@@ -21,3 +21,16 @@ class HookContext:
     session_paths: dict
     execution_config: Any | None = None
     output: dict = field(default_factory=dict)
+    services: dict = field(default_factory=dict)
+    """Schema 3: the bound services of the machine (endpoints from the host file)."""
+    hooks_settings: dict = field(default_factory=dict)
+    """Schema 3: each hook's own settings, by the hook class's dotted path."""
+    hook_settings: dict = field(default_factory=dict)
+    """The running hook's own settings; set before each hook is called."""
+
+    def enter(self, hook: Any) -> None:
+        """Make ``hook_settings`` the settings of ``hook``."""
+        cls = type(hook)
+        self.hook_settings = dict(
+            self.hooks_settings.get(f"{cls.__module__}.{cls.__qualname__}") or {}
+        )

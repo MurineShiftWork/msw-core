@@ -146,6 +146,39 @@ class BoundRun:
             )
         return fit.s_for_ul(volume_ul)
 
+    def to_record(self, bound_at: datetime) -> Any:
+        """``bound.json`` as msw-io's :class:`~murineshiftwork.session_model.BoundRecord`."""
+        import getpass
+
+        from murineshiftwork.config.frozen import thaw
+        from murineshiftwork.session_model import BoundRecord
+
+        names = thaw(self.run.uses)
+        return BoundRecord(
+            run_id=str(self.run.run_id),
+            payload_sha256=self.run.payload_sha256,
+            bound_at=bound_at,
+            host={
+                "hostname": _host_name(),
+                "platform": sys.platform,
+                "user": getpass.getuser(),
+                "machine": self.machine,
+                "simulated": self.simulated,
+            },
+            packages={
+                k: v for k, v in _installed(thaw(self.run.packages)).items() if v
+            },
+            device_nodes={names[role]: port for role, port in self.ports.items()},
+            paths=dict(self.paths),
+            services={
+                name: str(block.get("url") or "")
+                for name, block in self.services.items()
+                if isinstance(block, Mapping)
+            },
+            secrets=dict(self.secrets),
+            valves={str(n): v.record() for n, v in sorted(self.valves.items())},
+        )
+
     def record(self) -> dict[str, Any]:
         """``bound.json``: what bind derived on this host, without secret values."""
         from murineshiftwork.config.frozen import thaw
