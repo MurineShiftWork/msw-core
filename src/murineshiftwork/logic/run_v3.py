@@ -178,7 +178,10 @@ class V3Config:
 
 
 def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Enabled hooks by name: ``{"phase", "path", "settings"}``.
+    """Enabled hooks by name: ``{"phases", "path", "settings"}``.
+
+    ``phase`` is one phase or a list; a hook listed for both runs at the start and at
+    the end of the session.
 
     Raises:
         RunV3Error: a hook has no ``msw.hooks`` entry point, or an unknown phase.
@@ -190,7 +193,8 @@ def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         if block.get("enabled") is False:
             continue
         phase = block.get("phase")
-        if phase not in PHASES:
+        phases = tuple(phase) if isinstance(phase, list) else (phase,)
+        if not phases or any(p not in PHASES for p in phases):
             raise RunV3Error(
                 f"settings.hooks.{name}: phase {phase!r}, not one of {sorted(PHASES)}"
             )
@@ -202,7 +206,7 @@ def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             )
         cls = ep.load()
         out[name] = {
-            "phase": phase,
+            "phases": phases,
             "path": f"{cls.__module__}.{cls.__qualname__}",
             "settings": {
                 k: v for k, v in block.items() if k not in ("phase", "enabled")
@@ -252,7 +256,7 @@ def _v2_setup(name: str, bound: Any, view: Any, hooks: Mapping[str, Any]) -> Any
             ),
         },
         hooks={
-            phase: [h["path"] for h in hooks.values() if h["phase"] == phase]
+            phase: [h["path"] for h in hooks.values() if phase in h["phases"]]
             for phase in PHASES
         },
         open_ephys_url=str((bound.services.get("openephys") or {}).get("url") or ""),

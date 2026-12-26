@@ -37,8 +37,13 @@ PATH = f"{_Hook.__module__}.{_Hook.__qualname__}"
 def test_a_hook_is_found_by_name_with_its_settings(registered: None) -> None:
     hooks = run_v3._hooks({"push": {"phase": "post_task", "timeout_s": 5}})
     assert hooks == {
-        "push": {"phase": "post_task", "path": PATH, "settings": {"timeout_s": 5}}
+        "push": {"phases": ("post_task",), "path": PATH, "settings": {"timeout_s": 5}}
     }
+
+
+def test_a_hook_can_run_at_the_start_and_the_end(registered: None) -> None:
+    hooks = run_v3._hooks({"push": {"phase": ["pre_task", "post_task"]}})
+    assert hooks["push"]["phases"] == ("pre_task", "post_task")
 
 
 def test_a_disabled_hook_is_left_out(registered: None) -> None:
@@ -55,6 +60,8 @@ def test_an_unregistered_hook_refuses_the_run(registered: None) -> None:
 def test_an_unknown_phase_refuses_the_run(registered: None) -> None:
     with pytest.raises(run_v3.RunV3Error, match="phase 'during'"):
         run_v3._hooks({"push": {"phase": "during"}})
+    with pytest.raises(run_v3.RunV3Error, match="phase"):
+        run_v3._hooks({"push": {"phase": ["pre_task", "during"]}})
 
 
 def test_the_hook_context_gives_each_hook_its_own_settings() -> None:
