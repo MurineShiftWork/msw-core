@@ -13,6 +13,8 @@ from murineshiftwork.cli.config import (
     run_config_upgrade,
 )
 from murineshiftwork.cli.config_migrate import (
+    run_config_diff,
+    run_config_edits,
     run_config_equivalence,
     run_config_migrate,
 )
@@ -789,6 +791,71 @@ def make_subparser_config(sub_parsers):
     )
     peq.add_argument("--title", default="Equivalence report", help="Report title")
     peq.set_defaults(func=run_config_equivalence)
+
+    def _resolve_args(p):  # type: ignore[no-untyped-def]
+        p.add_argument(
+            "--baseline", required=True, help="Extracted v2 baseline: the combinations"
+        )
+        p.add_argument(
+            "--map", required=True, dest="map_file", help="Migration map YAML"
+        )
+        p.add_argument(
+            "--aliases", required=True, dest="aliases_file", help="Key alias table YAML"
+        )
+        p.add_argument(
+            "--task-dir",
+            action="append",
+            default=[],
+            dest="task_dirs",
+            metavar="DIR",
+            help="Directory of <task>/task.yaml package defaults (before installed ones)",
+        )
+
+    pdiff = sub.add_parser(
+        "diff",
+        help="Which runs, and which values in them, differ between two schema 3 trees",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Resolve every combination of the baseline (setup, subject, task, mode)
+            on both trees, with each task package's level 0, and list the runs that
+            changed, broke or now resolve, with every value that differs.
+
+            Exit codes: 0 no run differs, 1 runs differ, 2 usage.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    pdiff.add_argument("before", help="Schema 3 tree before the edit")
+    pdiff.add_argument("after", help="Schema 3 tree after the edit")
+    _resolve_args(pdiff)
+    pdiff.add_argument("--json", default="", dest="as_json", help="Write the runs here")
+    pdiff.set_defaults(func=run_config_diff)
+
+    pedits = sub.add_parser(
+        "edits",
+        help="Check that each listed edit to a schema 3 tree reaches only its runs",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Apply each edit of the list alone to a copy of the tree and compare the
+            runs before and after: every changed run must match the edit's
+            expect.runs, change only its expect.leaves, with an expect.status. The
+            other runs are compared over a subset holding every (setup, task, mode)
+            and (subject, task) at least once; --all compares every one.
+
+            Exit codes: 0 every edit as expected, 1 an edit is not, 2 usage.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    pedits.add_argument("tree", help="Schema 3 tree")
+    pedits.add_argument("edits_file", help="YAML list of edits with expectations")
+    _resolve_args(pedits)
+    pedits.add_argument(
+        "--all", action="store_true", dest="every", help="Compare every combination"
+    )
+    pedits.set_defaults(func=run_config_edits)
 
 
 def make_subparser_cameras(sub_parsers):
