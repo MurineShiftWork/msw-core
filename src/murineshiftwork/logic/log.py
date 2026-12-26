@@ -127,7 +127,7 @@ def setup_logging(level=None, log_file=None, task="", subject="", setup=""):
         enable_link_path=False,
         markup=True,
         rich_tracebacks=True,
-        tracebacks_show_locals=True,
+        tracebacks_show_locals=False,  # locals can hold secrets and whole runs
     )
     logging_handler.setFormatter(formatter)
     logger.addHandler(logging_handler)
