@@ -410,11 +410,13 @@ def _ports(
         elif link.exists():
             ports[role] = str(link.resolve())
         elif simulate:
-            ports[role] = str(link)
-            warnings.append(f"devices.{name}: {link} does not exist (simulated run)")
+            ports[role] = BY_PATH + by_path
+            warnings.append(
+                f"devices.{name}: {BY_PATH}{by_path} does not exist (simulated run)"
+            )
         else:
             problems.append(
-                f"devices.{name}: {link} does not exist; is the {role} plugged in?"
+                f"devices.{name}: {BY_PATH}{by_path} does not exist; is the {role} plugged in?"
             )
     return ports
 
