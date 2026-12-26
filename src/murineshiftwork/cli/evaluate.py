@@ -43,6 +43,7 @@ from murineshiftwork.logic.paths import get_host_ip, get_host_name
 from murineshiftwork.logic.run_context import RunContext
 from murineshiftwork.logic.task_settings import (
     merge_task_modes,
+    parse_key_value_list,
     resolve_task_settings,
 )
 
@@ -861,14 +862,9 @@ def check_v3_args(args_dict: dict) -> None:
     """Refuse what ``--v3`` does not run yet, before anything starts.
 
     Raises:
-        ValueError: ``-ts``, no setup or migrate dir, a non-test subject, or a
-            calibration task.
+        ValueError: no setup or migrate dir, a non-test subject, or a calibration
+            task.
     """
-    if args_dict.get("task_settings_overrides"):
-        raise V3ArgsError(
-            "-ts is not available with --v3: set the value in the config tree or in "
-            "an extra file (--v3-file)"
-        )
     if not args_dict.get("setup"):
         raise V3ArgsError("--setup is required with --v3")
     if not str(args_dict.get("subject", "")).startswith("_test_"):
@@ -928,6 +924,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         args_dict["task"],
         args_dict.get("task_mode") or None,
         simulate=bool(args_dict.get("simulate")),
+        task_settings=args_dict.get("task_settings_overrides") or [],
     )
     for warning in prepared.bound.warnings:
         if not any(
@@ -961,7 +958,10 @@ def evaluate_args_v3(args_dict: dict) -> dict:
 
     patched = {**_extra_injections_from_args(args_dict), **prepared.settings}
     args_dict["settings.task.patched"] = patched
-    args_dict["settings.task.provenance"] = {k: "schema 3" for k in patched}
+    from_ts = set(parse_key_value_list(args_dict.get("task_settings_overrides") or []))
+    args_dict["settings.task.provenance"] = {
+        k: "schema 3 run level (-ts)" if k in from_ts else "schema 3" for k in patched
+    }
     _resolve_setup_config_ports(args_dict, prepared.setup, patched)
     bound = prepared.bound
 

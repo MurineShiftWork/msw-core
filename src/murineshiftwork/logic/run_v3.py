@@ -17,7 +17,13 @@ check proves on every baseline combination:
    has; valve open times come from the bound fits.
 4. **Hooks** are named in schema 3 (``settings.hooks.<name>``) and found through the
    ``msw.hooks`` entry point group; ``enabled: false`` leaves one out.
-5. **Records:** the runner writes ``<base>.msw.run.json`` and
+5. **Run-level settings (``-ts``):** ``-ts KEY=VALUE`` takes the v2 flat keys the
+   task reads, typed as v2 types them. The keys are converted through the alias
+   table exactly as the package's defaults are (:func:`run_overrides`) and become the
+   request's ``overrides``: the run level, above every config level, with provenance
+   ``run`` in ``run.json``. A key the table does not alias, or one with no config
+   leaf (derived at bind, dropped), is refused: it has no schema 3 meaning to set.
+6. **Records:** the runner writes ``<base>.msw.run.json`` and
    ``<base>.msw.bound.json`` once the acquisition folder exists, and the session
    YAML gets the ``config`` block with their hashes.
 
@@ -112,8 +118,11 @@ class V3Config:
         host: Any = None,
         simulate: bool = False,
         now: datetime | None = None,
+        task_settings: Sequence[str] = (),
     ) -> PreparedRun:
         """Resolve, bind and translate one run.
+
+        ``task_settings`` are ``-ts`` strings (:func:`run_overrides`).
 
         Raises:
             RunV3Error: the combination is not in the tree, or a hook is unknown.
@@ -129,8 +138,9 @@ class V3Config:
         why = self.bridge.skip_reason(combo)
         if why:
             raise RunV3Error(f"{setup}/{subject}/{task}: {why}")
-        request = self.bridge.request(combo)
-        run = self.bridge.resolve_combo(combo, run_id=str(request.run_id))
+        overrides = run_overrides(self.bridge.table, task, task_settings)
+        request = self.bridge.request(combo, overrides=overrides)
+        run = self.bridge.resolve_combo(combo, request=request)
         bound = bind(run, host, simulate=simulate, now=now)
         pkg = self.bridge.packages[task]
         host_paths = {"config": str(self.root), **bound.paths}
@@ -180,6 +190,60 @@ class V3Config:
             )
 
         return present
+
+
+def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]:
+    """Return ``-ts KEY=VALUE`` strings as run-level settings of ``task``.
+
+    Values are typed as v2 types ``-ts`` (``parse_key_value_list``); dotted keys
+    nest. The block is converted with ``convert_block``, as the package's defaults
+    are, so a key lands where the same key of ``task.yaml`` lands, in the same unit.
+
+    Raises:
+        RunV3Error: a key the alias table does not name, one with no config leaf
+            (derived at bind, dropped), or keys that overlap (``a=1 a.b=2``).
+    """
+    from murineshiftwork.logic.migrate.tree import convert_block
+    from murineshiftwork.logic.task_settings import parse_key_value_list
+
+    flat = parse_key_value_list(list(items))
+    if not flat:
+        return {}
+    block: dict[str, Any] = {}
+    for key, value in flat.items():
+        *parents, leaf = key.split(".")
+        node = block
+        for part in parents:
+            node = node.setdefault(part, {})
+            if not isinstance(node, dict):
+                raise RunV3Error(f"-ts {key}: overlaps another -ts key")
+        if leaf in node:
+            raise RunV3Error(f"-ts {key}: overlaps another -ts key")
+        node[leaf] = value
+    conv = convert_block(table, task, block)
+    problems = [f"{k}: no alias for {task}" for k in conv.unaliased]
+    problems += [
+        f"{k}: derived at bind from {', '.join(a.raw.get('from') or ['the host'])}; "
+        "set that in the config tree"
+        for k, (a, _) in conv.derived.items()
+    ]
+    problems += [
+        f"{k}: not carried to schema 3 ({a.raw.get('reason', 'dropped')})"
+        for k, a in conv.dropped.items()
+    ]
+    if conv.task_meta:
+        problems += [
+            f"{k}: task metadata, not a setting"
+            for k in flat
+            if (hit := table.lookup_prefix(task, k))
+            and str(hit[0].to or "").startswith("task.")
+        ]
+    if problems:
+        raise RunV3Error("-ts refused under --v3: " + "; ".join(problems))
+    procedure = table.procedure(task)
+    if procedure:
+        return {"procedures": {procedure: conv.procedure}} if conv.procedure else {}
+    return conv.settings
 
 
 def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
