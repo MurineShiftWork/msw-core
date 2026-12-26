@@ -127,3 +127,19 @@ def test_the_cli_takes_the_tree_migrate_dir_and_extra_files() -> None:
 def test_what_v3_does_not_run_yet_is_refused(change: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         check_v3_args({**_args(), **change})
+
+
+@pytest.mark.parametrize("name", ["calib", "liquid_static", "calibration"])
+def test_a_calibration_task_is_refused_by_any_name_that_finds_it(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from murineshiftwork.cli import evaluate
+
+    tasks = ["_calibration_liquid_dynamic", "_calibration_liquid_static", "sequence"]
+    monkeypatch.setattr(
+        evaluate,
+        "find_task_by_name",
+        lambda task_name: next((t for t in sorted(tasks) if task_name in t), None),
+    )
+    with pytest.raises(ValueError, match="calibration tasks"):
+        check_v3_args({**_args(), "task": name})
