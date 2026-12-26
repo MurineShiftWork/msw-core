@@ -284,3 +284,20 @@ def test_a_stored_fit_is_used_and_an_edited_one_refused(tmp_path: Path) -> None:
             claims=CLAIMS,
             now=NOW,
         )
+
+
+def test_a_serial_device_without_a_port_is_refused(run: Any) -> None:
+    from murineshiftwork.config.frozen import freeze, thaw
+
+    devices = {
+        name: {k: v for k, v in dev.items() if k not in ("port", "port_by_path")}
+        for name, dev in thaw(run.devices).items()
+    }
+    with pytest.raises(BindError, match="has no port or port_by_path"):
+        bind(
+            run.model_copy(update={"devices": freeze(devices)}),
+            _host(),
+            simulate=True,
+            claims=CLAIMS,
+            now=NOW,
+        )

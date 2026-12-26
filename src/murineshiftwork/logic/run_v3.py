@@ -80,6 +80,11 @@ class V3Config:
     ) -> None:
         from murineshiftwork.logic.migrate import equivalence as eq
 
+        if not (Path(root) / "setups").is_dir():
+            raise RunV3Error(f"{root} is not a schema 3 config tree (no setups/)")
+        for extra in extra_files:
+            if not Path(extra).is_file():
+                raise RunV3Error(f"{extra} not found (--v3-file)")
         migrate = Path(migrate_dir)
         for name in ("map.yaml", "aliases.yaml"):
             if not (migrate / name).is_file():

@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 import yaml
@@ -852,6 +853,10 @@ def evaluate_args(args_dict=None):
     return args_dict
 
 
+class V3ArgsError(ValueError):
+    """``msw run`` options that a schema 3 run does not take, or takes otherwise."""
+
+
 def check_v3_args(args_dict: dict) -> None:
     """Refuse what ``--v3`` does not run yet, before anything starts.
 
@@ -860,14 +865,14 @@ def check_v3_args(args_dict: dict) -> None:
             calibration task.
     """
     if args_dict.get("task_settings_overrides"):
-        raise ValueError(
+        raise V3ArgsError(
             "-ts is not available with --v3: set the value in the config tree or in "
             "an extra file (--v3-file)"
         )
     if not args_dict.get("setup"):
-        raise ValueError("--setup is required with --v3")
+        raise V3ArgsError("--setup is required with --v3")
     if not str(args_dict.get("subject", "")).startswith("_test_"):
-        raise ValueError(
+        raise V3ArgsError(
             "--v3 runs test subjects (_test_*) only: subject state is not yet "
             "written in schema 3, and the v2 state store would write into the tree"
         )
@@ -875,13 +880,15 @@ def check_v3_args(args_dict: dict) -> None:
     requested = str(args_dict.get("task") or "")
     task = (find_task_by_name(task_name=requested) if requested else None) or requested
     if task.startswith("_calibration"):
-        raise ValueError(
+        raise V3ArgsError(
             f"--v3 does not run calibration tasks yet (-t {requested} is {task}): they "
             "write the v2 setup file; calibrate with the v2 config until the schema 3 "
             "calibration writer exists"
         )
+    if args_dict.get("v3_migrate") is None:
+        args_dict["v3_migrate"] = os.environ.get("MSW_V3_MIGRATE", "")
     if not args_dict.get("v3_migrate"):
-        raise ValueError(
+        raise V3ArgsError(
             "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
         )
 
@@ -897,6 +904,11 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     from murineshiftwork.logic.run_v3 import V3Config
 
     check_v3_args(args_dict)
+    config = V3Config(
+        args_dict["config_v3"],
+        args_dict["v3_migrate"],
+        extra_files=args_dict.get("v3_files") or [],
+    )
     args_dict["host_name"] = get_host_name()
     args_dict["host_ip"] = get_host_ip()
     args_dict["original"] = args_dict.copy()
@@ -909,11 +921,6 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         task=args_dict.get("task", ""),
         subject=args_dict.get("subject", ""),
         setup=args_dict.get("setup", ""),
-    )
-    config = V3Config(
-        args_dict["config_v3"],
-        args_dict["v3_migrate"],
-        extra_files=args_dict.get("v3_files") or [],
     )
     prepared = config.prepare(
         args_dict["setup"],

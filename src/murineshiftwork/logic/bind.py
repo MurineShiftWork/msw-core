@@ -437,6 +437,7 @@ def _ports(
             continue
         by_path = device.get("port_by_path")
         if not by_path:
+            problems.append(f"devices.{name}: the {role} has no port or port_by_path")
             continue
         link = Path(BY_PATH + by_path)
         if machine_os == "windows":

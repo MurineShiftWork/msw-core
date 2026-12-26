@@ -1,4 +1,3 @@
-import os
 from argparse import (
     ArgumentDefaultsHelpFormatter,
     ArgumentParser,
@@ -265,14 +264,14 @@ def _add_v3_args(p):  # type: ignore[no-untyped-def]
     )
     g.add_argument(
         "--v3",
-        default="",
+        default=None,
         dest="config_v3",
         metavar="ROOT",
         help="Schema 3 config tree (written by msw config migrate)",
     )
     g.add_argument(
         "--v3-migrate",
-        default=os.environ.get("MSW_V3_MIGRATE", ""),
+        default=None,
         dest="v3_migrate",
         metavar="DIR",
         help="The config repo's migrate/v3 (map.yaml, aliases.yaml); env MSW_V3_MIGRATE",

@@ -88,6 +88,7 @@ def test_calibration_times_lose_their_zone_as_v2_wrote_them() -> None:
 
 
 def test_a_missing_migrate_dir_is_named(tmp_path) -> None:
+    (tmp_path / "setups").mkdir()
     with pytest.raises(run_v3.RunV3Error, match="map.yaml not found"):
         run_v3.V3Config(tmp_path, tmp_path / "migrate")
 
@@ -150,3 +151,69 @@ def test_a_calibration_task_is_refused_by_any_name_that_finds_it(
     )
     with pytest.raises(ValueError, match="calibration tasks"):
         check_v3_args({**_args(), "task": name})
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--v3", ""], "--v3 needs the schema 3 config tree"),
+        (["--v3-migrate", "m"], "--v3-migrate without --v3"),
+        (["--v3-file", "f.yaml"], "--v3-file without --v3"),
+    ],
+)
+def test_v3_options_without_a_tree_are_refused(argv: list[str], message: str) -> None:
+    from murineshiftwork.cli import _check_v3_options
+    from murineshiftwork.cli.evaluate import V3ArgsError
+
+    args = parse_args(["run", "-t", "task-a", "-s", "_test_subject", *argv])
+    with pytest.raises(V3ArgsError, match=message):
+        _check_v3_options(args)
+
+
+def test_the_migrate_dir_may_come_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from murineshiftwork.cli import _check_v3_options
+
+    monkeypatch.setenv("MSW_V3_MIGRATE", "from-env")
+    args = parse_args(["run", "-t", "task-a", "-s", "_test_subject", "--setup", "s"])
+    _check_v3_options(args)  # a v2 run is not refused because the variable is set
+    v3 = {**_args(), "v3_migrate": None}
+    check_v3_args(v3)
+    assert v3["v3_migrate"] == "from-env"
+
+
+def test_a_refused_v3_run_prints_the_reason_not_a_traceback(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from murineshiftwork.cli import run_cli
+
+    with pytest.raises(SystemExit) as stop:
+        run_cli(
+            [
+                "run",
+                "-t",
+                "_test_minimal_task",
+                "-s",
+                "_test_subject",
+                "--setup",
+                "s",
+                "--v3",
+                str(tmp_path),
+                "--v3-migrate",
+                str(tmp_path),
+            ]
+        )
+    assert stop.value.code == 1
+    [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "refused" in record.getMessage()
+    assert "is not a schema 3 config tree" in record.getMessage()
+    assert record.exc_info is None  # no traceback
+
+
+def test_a_missing_tree_or_extra_file_is_named(tmp_path) -> None:
+    with pytest.raises(run_v3.RunV3Error, match="not a schema 3 config tree"):
+        run_v3.V3Config(tmp_path / "missing", tmp_path)
+    (tmp_path / "setups").mkdir()
+    with pytest.raises(run_v3.RunV3Error, match=r"x\.yaml not found \(--v3-file\)"):
+        run_v3.V3Config(tmp_path, tmp_path, extra_files=[tmp_path / "x.yaml"])
