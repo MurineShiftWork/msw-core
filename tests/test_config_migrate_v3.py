@@ -477,6 +477,22 @@ def test_host_values_go_to_the_host_file_only(v2: Path, tmp_path: Path) -> None:
     assert "oe-host" not in text and "Bonsai.exe" not in text
 
 
+def test_a_secret_reference_stays_in_the_config(v2: Path, tmp_path: Path) -> None:
+    data = _with_host_values(v2)
+    data["machines"]["rig-a"]["services"]["svc"] = {"token": {"secret": "svc_token"}}
+    out = tmp_path / "v3"
+    _write_tree(v2, out, data)
+
+    def body(path: Path) -> dict:
+        text = path.read_text(encoding="utf-8")
+        return yaml.safe_load(text.split("---\n", 1)[-1])
+
+    machine = body(out / "machines" / "rig-a.yaml")["machines"]["rig-a"]
+    assert machine["services"]["svc"] == {"token": {"secret": "svc_token"}}
+    host = body(out / "host" / "rig-a.yaml")
+    assert "svc" not in host.get("services", {})
+
+
 def test_an_empty_endpoint_is_left_out_of_the_host_file(
     v2: Path, tmp_path: Path
 ) -> None:
