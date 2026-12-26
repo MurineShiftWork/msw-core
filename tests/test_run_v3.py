@@ -125,7 +125,6 @@ def test_the_cli_takes_the_tree_migrate_dir_and_extra_files() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"task_settings_overrides": ["n=1"]}, "-ts is not available"),
         ({"setup": ""}, "--setup is required"),
         ({"subject": "m0001"}, "test subjects"),
         ({"task": "_calibration_liquid_static"}, "calibration tasks"),
@@ -217,3 +216,80 @@ def test_a_missing_tree_or_extra_file_is_named(tmp_path) -> None:
     (tmp_path / "setups").mkdir()
     with pytest.raises(run_v3.RunV3Error, match=r"x\.yaml not found \(--v3-file\)"):
         run_v3.V3Config(tmp_path, tmp_path, extra_files=[tmp_path / "x.yaml"])
+
+
+# -ts under --v3: run-level overrides through the alias table
+
+_TABLE = {
+    "common": {
+        "config_dir": {"status": "derived-at-bind", "from": ["host.paths.config"]},
+        "calibration_file_stage": {"status": "dropped", "reason": "legacy file"},
+        "barcode_bit_duration_ms": {
+            "status": "renamed",
+            "to": "settings.barcode.bit_duration_s",
+            "convert": "ms_to_s",
+        },
+        "required_devices": {"status": "moved", "to": "task.requires"},
+    },
+    "tasks": {
+        "t": {"moved": ["n_max_trials", "stop.max_trials.value"]},
+        "flush": {"procedure": "flush", "procedure_moved": ["N_FLUSH_CYCLES"]},
+    },
+}
+
+
+def _overrides(task: str, *items: str) -> dict:
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+    from murineshiftwork.logic.run_v3 import run_overrides
+
+    return run_overrides(AliasTable(_TABLE), task, items)
+
+
+def test_ts_keys_land_where_the_package_keys_land_typed_as_v2() -> None:
+    assert _overrides(
+        "t", "n_max_trials=5", "stop.max_trials.value=200", "barcode_bit_duration_ms=10"
+    ) == {
+        "tasks": {"t": {"n_max_trials": 5, "stop": {"max_trials": {"value": 200}}}},
+        "barcode": {"bit_duration_s": 0.01},
+    }
+
+
+def test_ts_on_a_procedure_sets_the_procedure() -> None:
+    assert _overrides("flush", "N_FLUSH_CYCLES=3") == {
+        "procedures": {"flush": {"N_FLUSH_CYCLES": 3}}
+    }
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ("FIT_MODEL=linear", "FIT_MODEL: no alias for t"),
+        ("config_dir=/x", "config_dir: derived at bind from host.paths.config"),
+        ("calibration_file_stage=x", "calibration_file_stage: not carried"),
+        ("required_devices=[bpod]", "required_devices: task metadata"),
+    ],
+)
+def test_ts_keys_with_no_schema3_setting_are_refused(item: str, message: str) -> None:
+    from murineshiftwork.logic.run_v3 import RunV3Error
+
+    with pytest.raises(RunV3Error, match=f"-ts refused under --v3: {message}"):
+        _overrides("t", item)
+
+
+def test_overlapping_ts_keys_are_refused() -> None:
+    from murineshiftwork.logic.run_v3 import RunV3Error
+
+    with pytest.raises(RunV3Error, match="overlaps"):
+        _overrides("t", "stop=1", "stop.max_trials.value=2")
+
+
+def test_ts_becomes_the_requests_run_level() -> None:
+    from murineshiftwork.logic.migrate.equivalence import Equivalence
+
+    bridge = Equivalence.__new__(Equivalence)
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+
+    bridge.table = AliasTable(_TABLE)
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    request = bridge.request(combo, overrides=_overrides("t", "n_max_trials=5"))
+    assert request.overrides == {"tasks": {"t": {"n_max_trials": 5}}}

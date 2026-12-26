@@ -226,7 +226,10 @@ def _add_task_mode_args(parser):
         help=(
             "Task-settings key-value overrides (highest priority). "
             "Dotted keys set nested settings. "
-            "Example: -ts reward_amount_ul=3 stop.max_trials.value=200"
+            "Example: -ts reward_amount_ul=3 stop.max_trials.value=200. "
+            "With --v3 the keys convert through the alias table into the run "
+            "level (recorded in run.json with provenance 'run'); keys with no "
+            "schema 3 setting are refused"
         ),
     )
 

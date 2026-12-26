@@ -297,15 +297,23 @@ class Equivalence:
             return "task not in the alias table"
         return None
 
-    def request(self, combo: Mapping, run_id: str | None = None) -> Any:
+    def request(
+        self,
+        combo: Mapping,
+        run_id: str | None = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> Any:
         """The schema 3 request for a baseline combination.
 
         v2 ran procedures as tasks with a subject; schema 3 runs them without one.
+        ``overrides`` are run-level settings.
         """
         from murineshiftwork.config import RunRequest
 
         task, mode = combo["task"], combo["mode"] or None
-        kw = {"run_id": run_id} if run_id else {}
+        kw: dict[str, Any] = {"run_id": run_id} if run_id else {}
+        if overrides:
+            kw["overrides"] = overrides
         proc = self.table.procedure(task)
         if proc:
             return RunRequest.procedure_run(combo["setup"], proc, preset=mode, **kw)
@@ -313,8 +321,12 @@ class Equivalence:
             combo["setup"], combo["subject"], task, mode=mode, **kw
         )
 
-    def resolve_combo(self, combo: Mapping, run_id: str | None = None) -> Any:
+    def resolve_combo(
+        self, combo: Mapping, run_id: str | None = None, request: Any = None
+    ) -> Any:
         """Resolve a baseline combination with its task package's level 0.
+
+        ``request`` replaces the one :meth:`request` would build.
 
         Raises:
             ConfigError: the tree refuses the run.
@@ -322,7 +334,7 @@ class Equivalence:
         from murineshiftwork.config import resolve
 
         pkg = self.packages[combo["task"]]
-        request = self.request(combo, run_id)
+        request = request or self.request(combo, run_id)
         if request.kind == "procedure":
             return resolve(
                 self.document,
