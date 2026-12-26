@@ -1,0 +1,300 @@
+"""Run a schema 3 config with today's runner.
+
+The task packages still read v2 task settings (flat keys such as ``N_FLUSH_CYCLES``),
+and the runner still takes a v2 setup. Until they read a bound run directly, a schema
+3 run goes through the migration's alias table backwards, the path the equivalence
+check proves on every baseline combination:
+
+1. **Resolve** with :class:`~murineshiftwork.logic.migrate.equivalence.Equivalence`:
+   the tree (plus extra files), the task package's level 0 and modes through the
+   alias table, as the equivalence check resolves.
+2. **Bind** on this host (:func:`~murineshiftwork.logic.bind.bind`).
+3. **Translate** the bound run into the runner's input: the v2 task settings
+   (:func:`v2_task_settings`, holding exactly the keys v2 would have had: the ones
+   the package declares for the run, and the ones a config level set), and a v2
+   ``SetupConfig`` built from the bound devices, box and cameras. The v2 code then
+   derives ports, stage, scale and camera arguments from that setup as it always
+   has; valve open times come from the bound fits.
+4. **Hooks** are named in schema 3 (``settings.hooks.<name>``) and found through the
+   ``msw.hooks`` entry point group; ``enabled: false`` leaves one out.
+5. **Records:** the runner writes ``<base>.msw.run.json`` and
+   ``<base>.msw.bound.json`` once the acquisition folder exists, and the session
+   YAML gets the ``config`` block with their hashes.
+
+The map and alias table are the config repo's (``migrate/v3``), passed by path.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from importlib.metadata import entry_points
+from pathlib import Path
+from typing import Any, Final
+
+import yaml
+
+HOOK_GROUP: Final = "msw.hooks"
+"""Entry point group: hook name (``settings.hooks.<name>``) to its hook class."""
+
+PHASES: Final = {"pre_task": "pre_task", "post_task": "post_task"}
+
+#: run keys of the v2 runner a schema 3 run fills from its bound devices
+_SERIAL_ROLES: Final = ("bpod", "pulsepal", "scale", "stage")
+
+
+class RunV3Error(Exception):
+    """The schema 3 run cannot be prepared."""
+
+
+@dataclass
+class PreparedRun:
+    """A resolved and bound schema 3 run, and the runner's input built from it."""
+
+    request: Any
+    run: Any
+    bound: Any
+    settings: dict[str, Any]
+    setup: Any
+    hooks: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+class V3Config:
+    """A schema 3 tree with the migration map and alias table that run it.
+
+    Args:
+        root: the schema 3 config tree.
+        migrate_dir: directory holding ``map.yaml`` and ``aliases.yaml``.
+        extra_files: files merged after the tree, in order.
+        task_dirs: extra directories of ``<task>/task.yaml`` (before installed ones).
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        migrate_dir: str | Path,
+        extra_files: Sequence[str | Path] = (),
+        task_dirs: Sequence[str | Path] = (),
+    ) -> None:
+        from murineshiftwork.logic.migrate import equivalence as eq
+
+        migrate = Path(migrate_dir)
+        for name in ("map.yaml", "aliases.yaml"):
+            if not (migrate / name).is_file():
+                raise RunV3Error(f"{migrate / name} not found (--v3-migrate)")
+        map_data = yaml.safe_load((migrate / "map.yaml").read_text("utf-8")) or {}
+        aliases = yaml.safe_load((migrate / "aliases.yaml").read_text("utf-8")) or {}
+        self.root = Path(root)
+        self.bridge = eq.Equivalence(
+            self.root,
+            map_data,
+            aliases,
+            eq.find_task_dirs([Path(p) for p in task_dirs]),
+            extra_files=[Path(p) for p in extra_files],
+        )
+        if self.bridge.problems:
+            raise RunV3Error("task packages: " + "; ".join(self.bridge.problems))
+
+    def prepare(
+        self,
+        setup: str,
+        subject: str,
+        task: str,
+        mode: str | None = None,
+        *,
+        host: Any = None,
+        simulate: bool = False,
+        now: datetime | None = None,
+    ) -> PreparedRun:
+        """Resolve, bind and translate one run.
+
+        Raises:
+            RunV3Error: the combination is not in the tree, or a hook is unknown.
+            ConfigError: the tree refuses the run.
+            BindError: this host cannot run it.
+        """
+        from murineshiftwork.config.frozen import thaw
+
+        from murineshiftwork.logic.bind import bind
+        from murineshiftwork.logic.migrate.view import RunView, v2_task_settings
+
+        combo = {"setup": setup, "subject": subject, "task": task, "mode": mode}
+        why = self.bridge.skip_reason(combo)
+        if why:
+            raise RunV3Error(f"{setup}/{subject}/{task}: {why}")
+        request = self.bridge.request(combo)
+        run = self.bridge.resolve_combo(combo, run_id=str(request.run_id))
+        bound = bind(run, host, simulate=simulate, now=now)
+        pkg = self.bridge.packages[task]
+        host_paths = {"config": str(self.root), **bound.paths}
+        view = RunView(
+            task=task,
+            settings=bound.settings,
+            requires=tuple(run.requires),
+            uses=thaw(run.uses),
+            devices=bound.devices,
+            boxes=bound.boxes,
+            host_paths=host_paths,
+            package={"session_type": pkg.session_type, "version": pkg.version},
+            procedure=self.bridge.table.procedure(task),
+        )
+        settings = v2_task_settings(
+            self.bridge.table, view, self._present(task, mode, run)
+        )
+        hooks = _hooks(bound.settings.get("hooks") or {})
+        setup_config = _v2_setup(setup, bound, view, hooks)
+        return PreparedRun(request, run, bound, settings, setup_config, hooks)
+
+    def _present(self, task: str, mode: str | None, run: Any) -> Any:
+        """v2's rule for which keys a run's settings hold."""
+        pkg = self.bridge.packages[task]
+        entries = self.bridge.table.entries(task)
+        set_by_config = [
+            pointer
+            for pointer, source in run.provenance.items()
+            if source.level != "defaults"
+        ]
+
+        def present(key: str, alias: Any) -> bool:
+            if pkg.declares(key, mode):
+                return True
+            if alias.status == "derived-at-bind":
+                return False  # v2 code injects these, or the package declares them
+            if not alias.to or not alias.to.startswith("settings."):
+                return False
+            if any(
+                other != key and a.to == alias.to and pkg.declares(other, mode)
+                for other, a in entries.items()
+            ):
+                return False  # the package names this value under another key
+            pointer = "/" + alias.to.replace(".", "/")
+            return any(
+                p == pointer or p.startswith(pointer + "/") for p in set_by_config
+            )
+
+        return present
+
+
+def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Enabled hooks by name: ``{"phase", "path", "settings"}``.
+
+    Raises:
+        RunV3Error: a hook has no ``msw.hooks`` entry point, or an unknown phase.
+    """
+    found = {ep.name: ep for ep in entry_points(group=HOOK_GROUP)}
+    out: dict[str, dict[str, Any]] = {}
+    for name, block in sorted(blocks.items()):
+        block = dict(block or {})
+        if block.get("enabled") is False:
+            continue
+        phase = block.get("phase")
+        if phase not in PHASES:
+            raise RunV3Error(
+                f"settings.hooks.{name}: phase {phase!r}, not one of {sorted(PHASES)}"
+            )
+        ep = found.get(name)
+        if ep is None:
+            raise RunV3Error(
+                f"settings.hooks.{name}: no installed package registers the hook "
+                f"(entry point group {HOOK_GROUP})"
+            )
+        cls = ep.load()
+        out[name] = {
+            "phase": phase,
+            "path": f"{cls.__module__}.{cls.__qualname__}",
+            "settings": {
+                k: v for k, v in block.items() if k not in ("phase", "enabled")
+            },
+        }
+    return out
+
+
+def _v2_setup(name: str, bound: Any, view: Any, hooks: Mapping[str, Any]) -> Any:
+    """The v2 ``SetupConfig`` the runner takes, from the bound run."""
+    from murineshiftwork.logic.config.models import SetupConfig
+    from murineshiftwork.logic.migrate.view import v2_camera_groups
+
+    devices: dict[str, Any] = {}
+    for role in _SERIAL_ROLES:
+        device_name = bound.run.uses.get(role)
+        if device_name is None:
+            continue
+        device = {
+            k: v
+            for k, v in bound.devices[device_name].items()
+            if k not in ("id", "port", "port_by_path")
+        }
+        devices[role] = {**device, "port": bound.ports[role]}
+    box_name = bound.run.uses.get("box")
+    box = bound.boxes.get(box_name, {}) if box_name else {}
+    calibrations: dict[str, Any] = {}
+    for number, valve in (box.get("valves") or {}).items():
+        cal = (valve or {}).get("calibration")
+        if cal:
+            calibrations[str(number)] = {
+                "updated": _v2_time(cal.get("measured_at")),
+                "points": [[p["open_s"], p["volume_ul"]] for p in cal["points"]],
+                "fit_model": (cal.get("fit") or {}).get("model", "exponential"),
+            }
+    policy = bound.settings.get("calibration_policy") or {}
+    failure = (bound.settings.get("cameras") or {}).get("failure")
+    return SetupConfig(
+        name=name,
+        devices=devices,
+        cameras=v2_camera_groups(view),
+        camera_failure=failure or "raise",
+        calibrations={
+            "bpod_valve": calibrations,
+            **(
+                {"stale_days": policy["stale_days"]} if policy.get("stale_days") else {}
+            ),
+        },
+        hooks={
+            phase: [h["path"] for h in hooks.values() if h["phase"] == phase]
+            for phase in PHASES
+        },
+        open_ephys_url=str((bound.services.get("openephys") or {}).get("url") or ""),
+    )
+
+
+def _v2_time(value: Any) -> str:
+    """A calibration time as v2 wrote it: local time without a zone."""
+    if not value:
+        return ""
+    moment = (
+        value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    )
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment.isoformat(timespec="seconds")
+
+
+def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
+    """The session YAML's ``config`` block."""
+    run = prepared.run
+    return {
+        "schema_version": 3,
+        "payload_version": run.schema_version,
+        "payload_sha256": run.payload_sha256,
+        "bound_sha256": bound_sha256,
+        "source": run.source.model_dump(mode="json", exclude_none=True),
+        "resolved_by": run.resolved_by,
+        "run_id": str(run.run_id),
+    }
+
+
+def write_records(prepared: PreparedRun, session_dir: str, basename: str) -> dict:
+    """Write ``run.json`` and ``bound.json``; return the session YAML's ``config``."""
+    from murineshiftwork.output import FilesConnector
+    from murineshiftwork.session_model import RunRecord
+
+    connector = FilesConnector(session_dir, basename)
+    connector.store_run(RunRecord(request=prepared.request, resolved=prepared.run))
+    record = prepared.bound.to_record(bound_at=datetime.now(UTC))
+    connector.store_bound(record)
+    logging.info(
+        "Schema 3 run records: %s", ", ".join(sorted(connector.files.values()))
+    )
+    return config_block(prepared, record.sha256())

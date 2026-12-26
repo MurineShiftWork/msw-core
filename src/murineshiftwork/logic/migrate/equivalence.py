@@ -32,7 +32,7 @@ import copy
 import json
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -143,6 +143,16 @@ class Package:
     version: int | None
     session_type: str | None
     problems: list[str]
+    v2_keys: dict[str, frozenset[str]] = field(default_factory=dict)
+    """Dotted v2 keys the package's ``task.yaml`` declares: ``""`` for ``default``,
+    each mode by name (every parent of a key is listed too)."""
+
+    def declares(self, key: str, mode: str | None) -> bool:
+        """Whether the package's defaults, or the mode's block, hold ``key``."""
+        keys = self.v2_keys.get("", frozenset()) | self.v2_keys.get(
+            mode or "", frozenset()
+        )
+        return key in keys
 
 
 def load_package(
@@ -182,7 +192,21 @@ def load_package(
         version=int(version) if version is not None else None,
         session_type=raw.get("session_type"),
         problems=problems,
+        v2_keys={
+            "": _dotted_keys(raw.get("default")),
+            **{str(m): _dotted_keys(b) for m, b in (raw.get("mode") or {}).items()},
+        },
     )
+
+
+def _dotted_keys(block: Any, prefix: str = "") -> frozenset[str]:
+    out: set[str] = set()
+    for key, value in (block or {}).items() if isinstance(block, Mapping) else ():
+        dotted = f"{prefix}{key}"
+        out.add(dotted)
+        if isinstance(value, Mapping) and value:
+            out |= _dotted_keys(value, dotted + ".")
+    return frozenset(out)
 
 
 class Equivalence:
@@ -194,6 +218,7 @@ class Equivalence:
         map_data: Mapping,
         aliases: Mapping,
         task_dirs: Mapping[str, Path],
+        extra_files: Sequence[Path] = (),
     ):
         from murineshiftwork.config import load_config, load_yaml
         from murineshiftwork.config.resolve import file_reference_loader
@@ -201,7 +226,7 @@ class Equivalence:
         self.root = Path(v3_root)
         self.map = map_data
         self.table = AliasTable(aliases)
-        self.loaded = load_config(self.root)
+        self.loaded = load_config(self.root, list(extra_files))
         excluded = map_data.get("excluded") or {}
         self.excluded_setups = set(excluded.get("setups") or [])
         self.excluded_subjects = set(excluded.get("subjects") or [])

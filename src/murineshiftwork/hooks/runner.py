@@ -82,6 +82,8 @@ def run_pre_hooks(
         logging.info("Pre-hook: %s", name)
         before = _snapshot(ctx.task_settings) if provenance is not None else None
         try:
+            if hasattr(ctx, "enter"):
+                ctx.enter(hook)
             hook.pre_run(ctx)
             logging.info("Pre-hook done: %s", name)
         except SessionAbortError:
@@ -129,6 +131,8 @@ def run_post_hooks(hooks: list[TaskHook], ctx: HookContext) -> None:
         name = type(hook).__name__
         logging.info("Post-hook: %s", name)
         try:
+            if hasattr(ctx, "enter"):
+                ctx.enter(hook)
             hook.post_run(ctx)
             logging.info("Post-hook done: %s", name)
         except SessionAbortError:

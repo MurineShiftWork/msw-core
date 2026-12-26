@@ -57,7 +57,12 @@ def _dispatch(args_dict: dict) -> int:
     # directly, so they must not be forced through run-task arg evaluation.
     if args_dict.get("command") == "run":
         _print_run_banner()
-        args_dict = evaluate_args(args_dict=args_dict)
+        if args_dict.get("config_v3"):
+            from murineshiftwork.cli.evaluate import evaluate_args_v3
+
+            args_dict = evaluate_args_v3(args_dict)
+        else:
+            args_dict = evaluate_args(args_dict=args_dict)
         if "exit_flag" in args_dict:
             return 0
 

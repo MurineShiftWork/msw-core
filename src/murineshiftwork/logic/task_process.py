@@ -418,7 +418,11 @@ class TaskProcess:
         # `simulate` is a named parameter here, so it is not in kwargs; tasks read it from
         # input_kwargs (it is part of the task boundary), so put it back.
         self.input_kwargs["simulate"] = bool(simulate)
-        self.session_uuid = str(uuid.uuid4())
+        _v3_run = self.input_kwargs.get("v3_prepared")
+        # a schema 3 run's id is its session's uuid
+        self.session_uuid = (
+            str(_v3_run.run.run_id) if _v3_run is not None else str(uuid.uuid4())
+        )
 
         self.task_name = self.task_in
         _session_type = _session_type or None
@@ -523,6 +527,15 @@ class TaskProcess:
         )
         self._trial_writer.open()
         self.input_kwargs["trial_writer"] = self._trial_writer
+        _v3 = self.input_kwargs.get("v3_prepared")
+        if _v3 is not None:
+            from murineshiftwork.logic.run_v3 import write_records
+
+            self._v3_config = write_records(
+                _v3,
+                self.session_paths["session_folder"],
+                self.session_paths["session_basename"],
+            )
         self.persist_settings()
         self._start_relay()
 
@@ -560,12 +573,19 @@ class TaskProcess:
         _setup_config = _resolve_hook_setup(
             self.input_kwargs.get("run_context"), _execution_config
         )
+        _v3 = self.input_kwargs.get("v3_prepared")
         self._hook_ctx = HookContext(
             subject=self.subject,
             task_name=self.task_name,
             task_settings=_task_settings,
             session_paths=self.session_paths,
             execution_config=_execution_config,
+            services=dict(_v3.bound.services) if _v3 is not None else {},
+            hooks_settings=(
+                {h["path"]: h["settings"] for h in _v3.hooks.values()}
+                if _v3 is not None
+                else {}
+            ),
         )
         self._pre_hooks, self._post_hooks = collect_hooks(_setup_config, _task_settings)
 
@@ -822,6 +842,8 @@ class TaskProcess:
                 "parent_directory": ps_info.parent_directory,
                 **ps_info.extra,
             }
+        if getattr(self, "_v3_config", None):
+            data["config"] = self._v3_config
         yaml_path = str(
             msw_file(self.session_paths["session_file_path"], "session.yaml")
         )

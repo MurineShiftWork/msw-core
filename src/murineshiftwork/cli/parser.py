@@ -1,3 +1,4 @@
+import os
 from argparse import (
     ArgumentDefaultsHelpFormatter,
     ArgumentParser,
@@ -257,6 +258,35 @@ def _add_meta_args(parser):
     )
 
 
+def _add_v3_args(p):  # type: ignore[no-untyped-def]
+    g = p.add_argument_group(
+        "schema 3 config (field test)",
+        "Run from a schema 3 tree instead of the v2 config dir; test subjects only.",
+    )
+    g.add_argument(
+        "--v3",
+        default="",
+        dest="config_v3",
+        metavar="ROOT",
+        help="Schema 3 config tree (written by msw config migrate)",
+    )
+    g.add_argument(
+        "--v3-migrate",
+        default=os.environ.get("MSW_V3_MIGRATE", ""),
+        dest="v3_migrate",
+        metavar="DIR",
+        help="The config repo's migrate/v3 (map.yaml, aliases.yaml); env MSW_V3_MIGRATE",
+    )
+    g.add_argument(
+        "--v3-file",
+        action="append",
+        default=[],
+        dest="v3_files",
+        metavar="FILE",
+        help="Extra schema 3 file merged after the tree (repeatable), e.g. rig-local",
+    )
+
+
 def _add_dev_args(parser):
     g = parser.add_argument_group("Development")
     g.add_argument(
@@ -427,6 +457,7 @@ Available tasks:
     _add_hardware_args(p)
     _add_meta_args(p)
     _add_dev_args(p)
+    _add_v3_args(p)
     p.set_defaults(func=run_task)
 
 
