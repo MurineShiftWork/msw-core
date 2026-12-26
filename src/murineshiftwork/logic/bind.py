@@ -264,7 +264,9 @@ def bind(
     mismatches = _version_mismatches(thaw(run.packages))
     devices_raw = thaw(run.devices)
     settings_raw = thaw(run.settings)
-    services = _merge_services(thaw(run.machine.services), host.services, problems)
+    services = _merge_services(
+        thaw(run.machine.services), host.services, problems, warnings
+    )
     machine_doc = {"devices": devices_raw, "services": services}
     local = run_claims_sha256(used_claims(claims, machine_doc, settings_raw))
     if run.claims_sha256 and local != run.claims_sha256:
@@ -363,14 +365,23 @@ def _version_mismatches(packages: Mapping[str, str]) -> list[str]:
 
 
 def _merge_services(
-    machine: Mapping[str, Any], host: Mapping[str, Any], problems: list[str]
+    machine: Mapping[str, Any],
+    host: Mapping[str, Any],
+    problems: list[str],
+    warnings: list[str],
 ) -> dict[str, Any]:
+    """The machine's services with the host file's endpoints filled in.
+
+    A host endpoint for a service the machine does not declare is left out with a
+    warning: the host file serves every config on the host, and a config that does
+    not use a service runs without it.
+    """
     out = {name: dict(block or {}) for name, block in machine.items()}
     for name, endpoints in sorted(host.items()):
         if name not in out:
-            problems.append(
-                f"host file services.{name}: the machine declares no such service "
-                f"(declared: {sorted(out) or 'none'})"
+            warnings.append(
+                f"host file services.{name}: not used, the machine declares no such "
+                f"service (declared: {sorted(out) or 'none'})"
             )
             continue
         for key, value in (endpoints or {}).items():

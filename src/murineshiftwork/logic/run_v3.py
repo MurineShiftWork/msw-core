@@ -42,6 +42,8 @@ from typing import Any, Final
 
 import yaml
 
+logger = logging.getLogger(__name__)
+
 HOOK_GROUP: Final = "msw.hooks"
 """Entry point group: hook name (``settings.hooks.<name>``) to its hook class."""
 
@@ -65,6 +67,9 @@ class PreparedRun:
     settings: dict[str, Any]
     setup: Any
     hooks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    data_dir: str = ""
+    """Where the session's data goes, and what chose it (``data_from``)."""
+    data_from: str = ""
 
 
 class V3Config:
@@ -105,8 +110,6 @@ class V3Config:
             eq.find_task_dirs([Path(p) for p in task_dirs]),
             extra_files=[Path(p) for p in extra_files],
         )
-        if self.bridge.problems:
-            raise RunV3Error("task packages: " + "; ".join(self.bridge.problems))
 
     def prepare(
         self,
@@ -138,6 +141,13 @@ class V3Config:
         why = self.bridge.skip_reason(combo)
         if why:
             raise RunV3Error(f"{setup}/{subject}/{task}: {why}")
+        if not self.bridge.packages[task].found:
+            logger.warning("%s: no package task.yaml found; level 0 is empty", task)
+        # only this run's package: another task's package does not stop it
+        if self.bridge.packages[task].problems:
+            raise RunV3Error(
+                "task package: " + "; ".join(self.bridge.packages[task].problems)
+            )
         overrides = run_overrides(self.bridge.table, task, task_settings)
         request = self.bridge.request(combo, overrides=overrides)
         run = self.bridge.resolve_combo(combo, request=request)
@@ -355,6 +365,7 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
         "source": run.source.model_dump(mode="json", exclude_none=True),
         "resolved_by": run.resolved_by,
         "run_id": str(run.run_id),
+        "data_dir": {"path": prepared.data_dir, "from": prepared.data_from},
     }
 
 

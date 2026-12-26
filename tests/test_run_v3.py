@@ -293,3 +293,36 @@ def test_ts_becomes_the_requests_run_level() -> None:
     combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
     request = bridge.request(combo, overrides=_overrides("t", "n_max_trials=5"))
     assert request.overrides == {"tasks": {"t": {"n_max_trials": 5}}}
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["-b", "/dev/ttyACM9"],
+        ["-p", "/dev/ttyACM9"],
+        ["--port-scale", "x"],
+        ["--port-stage", "x"],
+        ["-cd", "/elsewhere"],
+        ["-ct", "other.yaml"],
+        ["-cc", "other.config"],
+    ],
+)
+def test_flags_the_tree_and_host_file_replace_are_refused(flags: list[str]) -> None:
+    with pytest.raises(ValueError, match=f"{flags[0]} not taken with --v3"):
+        check_v3_args(_args(*flags))
+
+
+def test_the_session_records_where_its_data_went() -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic.run_v3 import PreparedRun, config_block
+
+    run = SimpleNamespace(
+        schema_version=3,
+        payload_sha256="p",
+        source=SimpleNamespace(model_dump=lambda **_: {}),
+        resolved_by={},
+        run_id="r",
+    )
+    prepared = PreparedRun(None, run, None, {}, None, data_dir="/d", data_from="-o")
+    assert config_block(prepared, "b")["data_dir"] == {"path": "/d", "from": "-o"}

@@ -854,6 +854,18 @@ def evaluate_args(args_dict=None):
     return args_dict
 
 
+#: ``msw run`` flags a schema 3 run gets from the tree and host file instead
+_V3_IGNORED_FLAGS: tuple[tuple[str, str, object], ...] = (
+    ("-b", "serial_port_bpod", "/dev/ttyACM0"),
+    ("-p", "serial_port_pulsepal", "/dev/ttyACM1"),
+    ("--port-scale", "serial_port_scale", "/dev/ttyACM2"),
+    ("--port-stage", "serial_port_stage", "/dev/ttyUSB0"),
+    ("-cd", "config_dir", ""),
+    ("-ct", "config_file_task", "task.yaml"),
+    ("-cc", "config_file_camera", "camera.rcc.config"),
+)
+
+
 class V3ArgsError(ValueError):
     """``msw run`` options that a schema 3 run does not take, or takes otherwise."""
 
@@ -880,6 +892,16 @@ def check_v3_args(args_dict: dict) -> None:
             f"--v3 does not run calibration tasks yet (-t {requested} is {task}): they "
             "write the v2 setup file; calibrate with the v2 config until the schema 3 "
             "calibration writer exists"
+        )
+    ignored = [
+        flag
+        for flag, key, default in _V3_IGNORED_FLAGS
+        if args_dict.get(key) not in (None, default)
+    ]
+    if ignored:
+        raise V3ArgsError(
+            f"{', '.join(ignored)} not taken with --v3: ports come from the bound "
+            "devices (host file port_by_path), the config from the tree"
         )
     if args_dict.get("v3_migrate") is None:
         args_dict["v3_migrate"] = os.environ.get("MSW_V3_MIGRATE", "")
@@ -935,9 +957,18 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     pkg = config.bridge.packages[args_dict["task"]]
 
     args_dict["config_dir"] = str(config.root)
-    args_dict["out_path"] = prepared.bound.paths.get("data") or resolve_data_dir(
-        cli_override=args_dict.get("out_path", "")
-    )
+    # -o wins, as on v2; then the host file; then the v2 chain, named in a warning
+    if args_dict.get("out_path"):
+        prepared.data_dir, prepared.data_from = args_dict["out_path"], "-o"
+    elif prepared.bound.paths.get("data"):
+        prepared.data_dir, prepared.data_from = prepared.bound.paths["data"], "host"
+    else:
+        prepared.data_dir, prepared.data_from = resolve_data_dir(), "v2 default"
+        logging.warning(
+            "no paths.data in the host file and no -o: data goes to %s (v2 default)",
+            prepared.data_dir,
+        )
+    args_dict["out_path"] = prepared.data_dir
     for key, default in (
         ("calibration_file_liquid", DEFAULT_CALIBRATION_FILE_LIQUID),
         ("calibration_file_sound", DEFAULT_CALIBRATION_FILE_SOUND),
