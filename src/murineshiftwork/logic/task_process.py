@@ -189,7 +189,7 @@ def update_session_yaml(session_file_path, **sections):
     # the task thread and the operator's stop both update the file
     with _session_yaml_lock:
         if p.exists():
-            data = yaml.safe_load(p.read_text()) or {}
+            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         else:
             data = {"msw_format_version": 2}
         data.update(_strip_unserializable(sections))

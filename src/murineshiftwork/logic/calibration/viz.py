@@ -56,7 +56,7 @@ def plot_setup_valve_calibrations(
         if not yf.exists():
             logging.warning(f"Setup YAML not found: {yf}")
             continue
-        with yf.open() as f:
+        with yf.open(encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
         cal = raw.get("calibrations", {}).get("bpod_valve", {})
         if not cal:
@@ -185,7 +185,7 @@ def save_calibration_pdfs(
         if not yf.exists():
             logging.warning(f"Setup YAML not found: {yf}")
             continue
-        with yf.open() as f:
+        with yf.open(encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
         sname = raw.get("name", yf.stem)
         if not raw.get("calibrations", {}).get("bpod_valve"):

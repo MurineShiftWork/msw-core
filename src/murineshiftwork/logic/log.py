@@ -58,7 +58,7 @@ def _enable_fault_log(central_log_path: Path) -> tuple[Path, Callable[[], None]]
     """
     fault_log_path = central_log_path.with_name(central_log_path.stem + ".fault.log")
     # kept open for faulthandler's lifetime; closed by the atexit hook below
-    fault_file = fault_log_path.open("w")  # noqa: SIM115
+    fault_file = fault_log_path.open("w", encoding="utf-8")  # noqa: SIM115
     faulthandler.enable(file=fault_file, all_threads=True)
 
     # A forked child (online-plot / relay subprocess) inherits this faulthandler and its open file,

@@ -103,7 +103,9 @@ def _pth_dirs(dist: Distribution) -> list[Path]:
         if f.suffix != ".pth":
             continue
         with contextlib.suppress(Exception):
-            for line in Path(str(dist.locate_file(f))).read_text().splitlines():
+            for line in (
+                Path(str(dist.locate_file(f))).read_text(encoding="utf-8").splitlines()
+            ):
                 line = line.strip()
                 if line and not line.startswith(("#", "import ")):
                     dirs.append(Path(line).resolve())
