@@ -871,10 +871,14 @@ def check_v3_args(args_dict: dict) -> None:
             "--v3 runs test subjects (_test_*) only: subject state is not yet "
             "written in schema 3, and the v2 state store would write into the tree"
         )
-    if str(args_dict.get("task", "")).startswith("_calibration"):
+    # the name as the run will resolve it (-t takes any unique part of a task name)
+    requested = str(args_dict.get("task") or "")
+    task = (find_task_by_name(task_name=requested) if requested else None) or requested
+    if task.startswith("_calibration"):
         raise ValueError(
-            "--v3 does not run calibration tasks yet: they write the v2 setup file; "
-            "calibrate with the v2 config until the schema 3 calibration writer exists"
+            f"--v3 does not run calibration tasks yet (-t {requested} is {task}): they "
+            "write the v2 setup file; calibrate with the v2 config until the schema 3 "
+            "calibration writer exists"
         )
     if not args_dict.get("v3_migrate"):
         raise ValueError(

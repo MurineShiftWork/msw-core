@@ -43,6 +43,28 @@ def load_setup_config(config_dir: str | Path, setup_name: str) -> SetupConfig | 
     return cfg
 
 
+class Schema3WriteError(ValueError):
+    """A v2 writer was pointed at a schema 3 config file or tree."""
+
+
+def _refuse_schema3(raw: dict, path: Path) -> None:
+    """Refuse to write v2 content into a schema 3 file."""
+    version = raw.get("schema_version")
+    if isinstance(version, int) and version >= 3:
+        raise Schema3WriteError(
+            f"{path} is a schema 3 config file: the v2 writer would put v2 keys into it. "
+            "Not written; schema 3 trees are changed through their own writers."
+        )
+
+
+def _refuse_schema3_tree(config_dir: str | Path) -> None:
+    """Refuse to seed a v2 file into a schema 3 tree (it has ``machines/``)."""
+    if (Path(config_dir) / "machines").is_dir():
+        raise Schema3WriteError(
+            f"{config_dir} is a schema 3 config tree: a v2 file is not created in it."
+        )
+
+
 def update_valve_calibration(
     config_dir: str | Path,
     setup_name: str,
@@ -84,6 +106,7 @@ def update_valve_calibration(
 
     with path.open() as f:
         raw = yaml.safe_load(f) or {}
+    _refuse_schema3(raw, path)
 
     valve_entry: dict = {
         "updated": new_calibration.updated,
@@ -125,8 +148,10 @@ def _load_or_seed_subject(
     if path.exists():
         with path.open() as f:
             raw = yaml.safe_load(f) or {}
+        _refuse_schema3(raw, path)
         raw = _migrate_subject_config(raw)
     else:
+        _refuse_schema3_tree(config_dir)
         # Same skeleton `msw subject add` writes (SubjectConfig's own defaults): keeps the two
         # "what does a brand-new subject look like" call sites from drifting apart again.
         # task_state is excluded: it's machine-written progress, added lazily by the state
@@ -220,6 +245,7 @@ def update_stage_config(
 
     with path.open() as f:
         raw = yaml.safe_load(f) or {}
+    _refuse_schema3(raw, path)
 
     stage = raw.setdefault("devices", {}).setdefault("stage", {})
 
