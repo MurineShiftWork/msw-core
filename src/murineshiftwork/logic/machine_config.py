@@ -53,7 +53,7 @@ _YAML_DUMP_KWARGS: dict = {
 def _load_machine_config() -> dict:
     if _MACHINE_CONFIG_FILE.exists():
         try:
-            with _MACHINE_CONFIG_FILE.open() as f:
+            with _MACHINE_CONFIG_FILE.open(encoding="utf-8") as f:
                 return yaml.safe_load(f) or {}
         except Exception as exc:
             logging.warning(
@@ -106,7 +106,7 @@ def write_machine_config(config_dir: str | Path, **extra_fields) -> None:
     existing = _load_machine_config()
     existing["config_dir"] = str(Path(config_dir).expanduser().resolve())
     existing.update(extra_fields)
-    with _MACHINE_CONFIG_FILE.open("w") as f:
+    with _MACHINE_CONFIG_FILE.open("w", encoding="utf-8") as f:
         yaml.dump(existing, f, **_YAML_DUMP_KWARGS)
     logging.info(f"Machine config written to {_MACHINE_CONFIG_FILE}")
 

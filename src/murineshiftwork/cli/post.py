@@ -32,7 +32,9 @@ def _check_setup_locks(dirty_files):
     for f in dirty_files:
         session_yaml = f.with_name(f.name.removesuffix(".csv") + ".session.yaml")
         try:
-            setup = (yaml.safe_load(session_yaml.read_text()) or {})["process"]["setup"]
+            setup = (yaml.safe_load(session_yaml.read_text(encoding="utf-8")) or {})[
+                "process"
+            ]["setup"]
         except (OSError, yaml.YAMLError, KeyError, TypeError):
             continue
         if not setup or setup in held:

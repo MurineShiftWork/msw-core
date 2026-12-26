@@ -221,7 +221,7 @@ def _apply_stage_position(ctx: RunContext) -> None:
             "Install with: pip install murineshiftwork[stage]"
         ) from _e
 
-    with Path(calib_path).open() as f:
+    with Path(calib_path).open(encoding="utf-8") as f:
         config = yaml.safe_load(f)
     config["connection"]["serial_port"] = serial_port_stage
     known = config.get("known_positions", {})
@@ -426,7 +426,7 @@ def run_init(**args_dict):
 
 def _write_yaml(path: Path, data: dict) -> None:
     """Write ``data`` to ``path`` as YAML with the project's standard dump options."""
-    with path.open("w") as f:
+    with path.open("w", encoding="utf-8") as f:
         yaml.dump(
             data, f, default_flow_style=False, allow_unicode=True, sort_keys=False
         )
@@ -454,7 +454,7 @@ def _rename_config(
         )
         return
     old_path.rename(new_path)
-    with new_path.open() as f:
+    with new_path.open(encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     raw["name"] = new_name
     _write_yaml(new_path, raw)

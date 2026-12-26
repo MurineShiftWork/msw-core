@@ -36,7 +36,7 @@ def load_setup_config(config_dir: str | Path, setup_name: str) -> SetupConfig | 
             f"Setup '{setup_name}' not found at {path}: bpod port from CLI arg only"
         )
         return None
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         data = yaml.safe_load(f)
     cfg = SetupConfig.model_validate(data)
     logging.debug(f"Loaded SetupConfig '{cfg.name}' from {path}")
@@ -104,7 +104,7 @@ def update_valve_calibration(
             )
             return False
 
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     _refuse_schema3(raw, path)
 
@@ -146,7 +146,7 @@ def _load_or_seed_subject(
     path = subjects_dir / f"{subject_name}.yaml"
 
     if path.exists():
-        with path.open() as f:
+        with path.open(encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
         _refuse_schema3(raw, path)
         raw = _migrate_subject_config(raw)
@@ -243,7 +243,7 @@ def update_stage_config(
     if not path.exists():
         raise FileNotFoundError(f"Setup config not found: {path}")
 
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     _refuse_schema3(raw, path)
 
@@ -352,7 +352,7 @@ def subject_config_schema_version(
     path = Path(config_dir) / "subjects" / f"{subject_name}.yaml"
     if not path.exists():
         return None
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         return int((yaml.safe_load(f) or {}).get("schema_version", 0))
 
 
@@ -372,7 +372,7 @@ def load_subject_config(
     if not path.exists():
         logging.debug(f"No subject config at {path}: using INI fallback")
         return None
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     data = _migrate_subject_config(data)
     cfg = SubjectConfig.model_validate(data)

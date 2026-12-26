@@ -168,7 +168,7 @@ def _evaluate_and_load_configs(args_dict=None):
         Path(calibration_file_stage).expanduser().as_posix()
     )
     if Path(args_dict["calibration_file_stage"]).exists():
-        with Path(args_dict["calibration_file_stage"]).open() as _f:
+        with Path(args_dict["calibration_file_stage"]).open(encoding="utf-8") as _f:
             args_dict["settings.stage"] = yaml.full_load(_f)
     else:
         args_dict["settings.stage"] = {}
@@ -181,7 +181,7 @@ def _evaluate_and_load_configs(args_dict=None):
     _raw_task_yaml: dict = {}
     _task_yaml_file = args_dict.get("config_file_task", "")
     if _task_yaml_file and Path(_task_yaml_file).exists():
-        with Path(_task_yaml_file).open() as _f:
+        with Path(_task_yaml_file).open(encoding="utf-8") as _f:
             _raw_task_yaml = yaml.safe_load(_f) or {}
     _task_schema = validate_task_yaml(args_dict.get("task", ""), _raw_task_yaml)
     # acq_type (v4.3): the acquisition SYSTEM, not the task. Behaviour tasks are

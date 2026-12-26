@@ -25,7 +25,7 @@ __all__ = [
 
 def test_path_is_writable(path=None):
     try:
-        with Path(path).open("w"):
+        with Path(path).open("w", encoding="utf-8"):
             pass
         if Path(path).exists():
             Path(path).unlink()

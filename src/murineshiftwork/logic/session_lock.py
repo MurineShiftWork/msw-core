@@ -150,7 +150,7 @@ def pid_alive(pid: int) -> bool:
 def read_lock(path: Path) -> dict[str, Any] | None:
     """The lock's fields, ``{}`` when unreadable, ``None`` when there is none."""
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, yaml.YAMLError):
@@ -292,7 +292,7 @@ class SetupLock:
     def _write(self) -> None:
         """Write the lock fields to the lock name; the caller holds the guard."""
         tmp = _private_name(self.path, "tmp")
-        tmp.write_text(yaml.safe_dump(self._data, sort_keys=False))
+        tmp.write_text(yaml.safe_dump(self._data, sort_keys=False), encoding="utf-8")
         try:
             _retry_sharing(os.replace, tmp, self.path)
         finally:
@@ -437,7 +437,7 @@ def interrupt_running_acquisitions(container: str | Path) -> list[str]:
     manifest = Path(container) / "session_manifest.yaml"
     if not manifest.is_file():
         return []
-    data = yaml.safe_load(manifest.read_text()) or {}
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
     changed = []
     for entry in data.get("acquisitions") or []:
         if entry.get("status") == "running" and entry.get("basename"):

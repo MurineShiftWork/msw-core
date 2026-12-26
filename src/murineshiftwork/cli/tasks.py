@@ -214,7 +214,7 @@ def run_tasks_defaults(task="", **kwargs):
         sys.exit(1)
 
     print(f"# {name} :  {yaml_path}\n")
-    print(yaml_path.read_text())
+    print(yaml_path.read_text(encoding="utf-8"))
 
 
 def run_tasks_modes(task="", config_dir="", **kwargs):

@@ -66,8 +66,8 @@ def _upgrade_task_overlay(name: str, config_dir: str, dry_run: bool, yes: bool) 
         )
         return 0
 
-    bundled = yaml.safe_load(bundled_path.read_text()) or {}
-    overlay = yaml.safe_load(overlay_path.read_text()) or {}
+    bundled = yaml.safe_load(bundled_path.read_text(encoding="utf-8")) or {}
+    overlay = yaml.safe_load(overlay_path.read_text(encoding="utf-8")) or {}
     missing = _missing_key_paths(bundled, overlay)
     if not missing:
         print(f"  ok    {resolved}  (up to date)")
@@ -89,12 +89,13 @@ def _upgrade_task_overlay(name: str, config_dir: str, dry_run: bool, yes: bool) 
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup = overlay_path.with_name(f"{overlay_path.name}.bak.{ts}")
-    backup.write_text(overlay_path.read_text())
+    backup.write_text(overlay_path.read_text(encoding="utf-8"), encoding="utf-8")
     merged = deep_merge(bundled, overlay)  # bundled keys + user overrides winning
     overlay_path.write_text(
         yaml.safe_dump(
             merged, default_flow_style=False, allow_unicode=True, sort_keys=False
-        )
+        ),
+        encoding="utf-8",
     )
     print(f"  updated {resolved}  (backup: {backup.name})")
     return 1
@@ -169,7 +170,7 @@ def _migrate_one_subject(path: Path, dry_run: bool, ts: str) -> int:
         _migrate_subject_config,
     )
 
-    raw = yaml.safe_load(path.read_text()) or {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     before = raw.get("schema_version", 0)
     try:
         migrated = _migrate_subject_config(copy.deepcopy(raw))
@@ -202,11 +203,14 @@ def _migrate_one_subject(path: Path, dry_run: bool, ts: str) -> int:
     note = f", seed sequence level={start_level}" if seeded else ""
     print(f"  {path.name}: schema v{before} -> v{migrated['schema_version']}{note}")
     if not dry_run:
-        path.with_name(f"{path.name}.bak.{ts}").write_text(path.read_text())
+        path.with_name(f"{path.name}.bak.{ts}").write_text(
+            path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
         path.write_text(
             yaml.safe_dump(
                 migrated, default_flow_style=False, allow_unicode=True, sort_keys=False
-            )
+            ),
+            encoding="utf-8",
         )
     return 1
 
@@ -256,7 +260,7 @@ def _show_named_config(cfg: str, kind: str, name: str, raw: bool) -> None:
             sys.exit(1)
         if raw:
             print(f"# {kind} (on disk): {path}")
-            print(path.read_text(), end="")
+            print(path.read_text(encoding="utf-8"), end="")
             return
         obj = loader(cfg, name)
         if obj is None:
@@ -279,7 +283,7 @@ def _show_named_config(cfg: str, kind: str, name: str, raw: bool) -> None:
             )
             sys.exit(1)
     print(f"# {label}: {src}")
-    print(src.read_text(), end="")
+    print(src.read_text(encoding="utf-8"), end="")
 
 
 def run_config_show(
