@@ -1,0 +1,259 @@
+"""Binding a resolved schema 3 run with a host file."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+pytest.importorskip("murineshiftwork.config.host")
+
+from msw_plugin_api.sections import ClaimSet, SectionClaim  # noqa: E402
+from murineshiftwork.config import RunRequest, load_config, resolve  # noqa: E402
+from murineshiftwork.config.claims import claim_set  # noqa: E402
+from murineshiftwork.config.host import parse_host_file  # noqa: E402
+from pydantic import BaseModel, ConfigDict  # noqa: E402
+
+from murineshiftwork.logic.bind import BindError, bind  # noqa: E402
+
+NOW = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+class _Service(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str | None = None
+    token: Any = None
+
+
+CLAIMS = claim_set(
+    ClaimSet.build([SectionClaim("services.lab", _Service, owner="", version="")])
+)
+
+
+def _calibration(measured_at: str = "2026-05-01T10:00:00+00:00") -> dict:
+    return {
+        "substance": "water",
+        "measured_at": measured_at,
+        "points": [
+            {"open_s": 0.01, "volume_ul": 0.5},
+            {"open_s": 0.05, "volume_ul": 2.0},
+            {"open_s": 0.1, "volume_ul": 4.5},
+        ],
+        "fit": {"model": "exponential"},
+        "provenance": {"source": "migrated"},
+    }
+
+
+def _machine(**extra: Any) -> dict:
+    machine = {
+        "os": "linux",
+        "settings": {"calibration_policy": {"stale_days": 180}},
+        "services": {"lab": {}},
+        "devices": {
+            "bpod": {"type": "bpod", "port": "ttyACM0"},
+            "stage": {
+                "type": "stage_tower",
+                "port_by_path": "pci-test-usb-0:1:1.0",
+                "axes": {
+                    "x": {
+                        "id": 1,
+                        "position_min": 0,
+                        "position_max": 10,
+                        "velocity_max": 0,
+                        "operating_mode": "OP_POSITION",
+                    }
+                },
+            },
+            "camera-config": {"type": "sound", "device": "${paths.sounds}/card"},
+        },
+        "boxes": {
+            "box": {
+                "ports": {1: {"reward": {"modality": "liquid", "substance": "water"}}},
+                "valves": {1: {"calibration": _calibration()}},
+            }
+        },
+    }
+    machine.update(extra)
+    return machine
+
+
+def _tree(root: Path, machine: dict | None = None, setup: dict | None = None) -> Path:
+    files = {
+        "machines/rig.yaml": {"machines": {"rig": machine or _machine()}},
+        "setups/s.yaml": {
+            "setups": {
+                "s": {
+                    "machine": "rig",
+                    "uses": {
+                        "bpod": "bpod",
+                        "box": "box",
+                        "stage": "stage",
+                        "sound": "camera-config",
+                    },
+                    **(setup or {}),
+                }
+            }
+        },
+        "subjects/s001_m0001.yaml": {
+            "subjects": {"s001_m0001": {"identity": {"subject_id": "s001"}}}
+        },
+    }
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump({"schema_version": 3, **data}, sort_keys=False),
+            encoding="utf-8",
+        )
+    return root
+
+
+def _run(root: Path, claims: Any = CLAIMS) -> Any:
+    document = load_config(root, claims=claims).document
+    return resolve(
+        document,
+        RunRequest.session("s", "s001_m0001", "t"),
+        package_defaults={},
+        known_tasks=["t"],
+        claims=claims,
+    ).run
+
+
+def _host(**extra: Any) -> Any:
+    return parse_host_file(
+        {"schema_version": 3, "machine": "rig", "paths": {"sounds": "/snd"}, **extra}
+    )
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Any:
+    return _run(_tree(tmp_path / "tree"))
+
+
+def test_bind_applies_the_host_and_derives_what_execution_needs(run: Any) -> None:
+    bound = bind(
+        run,
+        _host(services={"lab": {"url": "lab-host"}}),
+        simulate=True,
+        claims=CLAIMS,
+        now=NOW,
+    )
+    assert bound.ports["bpod"] == "/dev/ttyACM0"
+    assert bound.ports["stage"] == "/dev/serial/by-path/pci-test-usb-0:1:1.0"
+    assert any("does not exist (simulated run)" in w for w in bound.warnings)
+    assert bound.devices["camera-config"]["device"] == "/snd/card"
+    assert bound.services == {"lab": {"url": "lab-host"}}
+    assert bound.stage is not None and bound.stage["axes"]["x"]["id"] == 1
+    assert 0.01 < bound.valve_s_for_ul(1, 2.0) < 0.1
+    with pytest.raises(ValueError, match="no calibration"):
+        bound.valve_s_for_ul(3, 2.0)
+    record = bound.record()
+    assert record["model"] == "msw.bound_run"
+    assert record["payload_sha256"] == run.payload_sha256
+    assert record["valves"]["1"]["stale"] is False
+
+
+def test_a_run_for_another_machine_is_refused(run: Any) -> None:
+    host = parse_host_file({"schema_version": 3, "machine": "other"})
+    with pytest.raises(BindError, match="this host is 'other'"):
+        bind(run, host, simulate=True, claims=CLAIMS)
+
+
+def test_a_missing_device_link_refuses_a_real_run(run: Any) -> None:
+    with pytest.raises(BindError, match="is the stage plugged in"):
+        bind(run, _host(), claims=CLAIMS, now=NOW)
+
+
+def test_port_by_path_on_a_windows_machine_is_refused(run: Any) -> None:
+    # the loader refuses this too; a run from another source is checked again
+    windows = run.model_copy(
+        update={"machine": run.machine.model_copy(update={"os": "windows"})}
+    )
+    with pytest.raises(BindError, match="port_by_path on a Windows machine"):
+        bind(windows, _host(), simulate=True, claims=CLAIMS)
+
+
+@pytest.mark.parametrize("policy", ["refuse", "warn"])
+def test_package_versions_follow_the_host_policy(run: Any, policy: str) -> None:
+    other = run.model_copy(update={"packages": {**run.packages, "msw-io": "0.0.1"}})
+    host = _host(policy={"package_mismatch": policy})
+    if policy == "refuse":
+        with pytest.raises(BindError, match="msw-io 0.0.1 resolved the run"):
+            bind(other, host, simulate=True, claims=CLAIMS)
+    else:
+        bound = bind(other, host, simulate=True, claims=CLAIMS)
+        assert any("(policy: warn)" in w for w in bound.warnings)
+
+
+def test_other_claims_or_defaults_are_a_mismatch(run: Any) -> None:
+    with pytest.raises(BindError, match="claims differ"):
+        bind(
+            run.model_copy(update={"claims_sha256": "0" * 64}),
+            _host(),
+            simulate=True,
+            claims=CLAIMS,
+        )
+    with pytest.raises(BindError, match="defaults differ"):
+        bind(
+            run.model_copy(update={"defaults_sha256": "1" * 64}),
+            _host(),
+            simulate=True,
+            claims=CLAIMS,
+            defaults_sha256="2" * 64,
+        )
+
+
+def test_an_unclaimed_section_refuses_the_run(tmp_path: Path) -> None:
+    bare = claim_set(ClaimSet())
+    run = _run(_tree(tmp_path), claims=bare)
+    with pytest.raises(BindError, match="services.lab: no installed package"):
+        bind(run, _host(), simulate=True, claims=bare)
+
+
+def test_host_services_must_be_declared_by_the_machine(run: Any) -> None:
+    with pytest.raises(BindError, match="services.oe: the machine declares no such"):
+        bind(run, _host(services={"oe": {"url": "x"}}), simulate=True, claims=CLAIMS)
+
+
+def test_an_undefined_path_refuses_the_run(run: Any) -> None:
+    host = parse_host_file({"schema_version": 3, "machine": "rig"})
+    with pytest.raises(BindError, match="undefined path variable 'paths.sounds'"):
+        bind(run, host, simulate=True, claims=CLAIMS)
+
+
+def test_secrets_are_filled_and_only_their_source_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_file = tmp_path / "host.yaml"
+    host_file.write_text("schema_version: 3\nmachine: rig\n", encoding="utf-8")
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(host_file))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    run = _run(
+        _tree(
+            tmp_path / "t",
+            _machine(services={"lab": {"token": {"secret": "lab_token"}}}),
+        )
+    )
+    assert run.secrets_required == ("lab_token",)
+    with pytest.raises(BindError, match="secret lab_token"):
+        bind(run, _host(), simulate=True, claims=CLAIMS)
+    monkeypatch.setenv("MSW_SECRET_LAB_TOKEN", "s3cret")
+    bound = bind(run, _host(), simulate=True, claims=CLAIMS)
+    assert bound.secret_filled("services")["lab"]["token"].reveal() == "s3cret"
+    assert bound.secrets == {"lab_token": "env"}
+    assert "s3cret" not in repr(bound) and "s3cret" not in str(bound.record())
+
+
+def test_a_stale_calibration_warns(tmp_path: Path) -> None:
+    machine = _machine()
+    machine["boxes"]["box"]["valves"][1]["calibration"] = _calibration(
+        "2025-01-01T10:00:00+00:00"
+    )
+    bound = bind(
+        _run(_tree(tmp_path, machine)), _host(), simulate=True, claims=CLAIMS, now=NOW
+    )
+    assert bound.valves[1].stale
+    assert any("valve 1: calibration is" in w for w in bound.warnings)
