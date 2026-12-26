@@ -414,3 +414,84 @@ def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) ->
     assert (report.expected, report.unexpected) == (1, 1)
     unexpected = [g for g in report.groups if g[1] == "CYCLES"]
     assert [g[:3] for g in unexpected] == [("flush-task", "CYCLES", "changed")]
+
+
+# --- written output: idempotent, host files, notes -----------------------------------
+
+
+def _write_tree(v2: Path, out: Path, map_data=None) -> tree.Plan:
+    plan = _plan(v2, map_data)
+    assert plan.ok, plan.refusals
+    tree.write(plan, tree.render(plan), out)
+    return plan
+
+
+def test_writing_twice_gives_byte_identical_trees(v2: Path, tmp_path: Path) -> None:
+    _write_tree(v2, tmp_path / "one")
+    _write_tree(v2, tmp_path / "two")
+    one = {
+        p.relative_to(tmp_path / "one"): p.read_bytes()
+        for p in sorted((tmp_path / "one").rglob("*"))
+        if p.is_file()
+    }
+    two = {
+        p.relative_to(tmp_path / "two"): p.read_bytes()
+        for p in sorted((tmp_path / "two").rglob("*"))
+        if p.is_file()
+    }
+    assert one == two and one
+
+
+def _with_host_values(v2: Path) -> dict:
+    setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
+    setup["cameras"] = {"bonsai_exe": "C:\\Bonsai\\Bonsai.exe"}
+    setup["open_ephys_url"] = "oe-host"
+    _write(v2 / "setups" / "setup-a.yaml", setup)
+    data = _map()
+    rig = data["machines"]["rig-a"]
+    rig["paths"] = {
+        "bonsai_exe": {
+            "host_file": True,
+            "from": "setups/setup-a.yaml cameras.bonsai_exe",
+        }
+    }
+    rig["services"] = {
+        "openephys": {"url": {"from": "setups/setup-a.yaml open_ephys_url"}}
+    }
+    return data
+
+
+def test_host_values_go_to_the_host_file_only(v2: Path, tmp_path: Path) -> None:
+    from murineshiftwork.config.host import load_host_file
+
+    out = tmp_path / "v3"
+    _write_tree(v2, out, _with_host_values(v2))
+    host = load_host_file(out / "host" / "rig-a.yaml")
+    assert host.machine == "rig-a"
+    assert host.paths == {"bonsai_exe": "C:\\Bonsai\\Bonsai.exe"}
+    assert host.services == {"openephys": {"url": "oe-host"}}
+    machine = load_config(out).document.machines["rig-a"]
+    assert machine.services == {"openephys": {}}  # the endpoint is a host fact
+    assert machine.paths == {}
+    text = (out / "machines" / "rig-a.yaml").read_text(encoding="utf-8")
+    assert "oe-host" not in text and "Bonsai.exe" not in text
+
+
+def test_an_empty_endpoint_is_left_out_of_the_host_file(
+    v2: Path, tmp_path: Path
+) -> None:
+    data = _with_host_values(v2)
+    setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
+    setup["open_ephys_url"] = ""
+    _write(v2 / "setups" / "setup-a.yaml", setup)
+    out = tmp_path / "v3"
+    _write_tree(v2, out, data)
+    host = yaml.safe_load(
+        (out / "host" / "rig-a.yaml").read_text(encoding="utf-8").split("---\n", 1)[1]
+    )
+    assert "services" not in host
+
+
+def test_dropped_keys_are_noted(v2: Path) -> None:
+    plan = _plan(v2)
+    assert any("legacy_file" in note and "dropped" in note for note in plan.notes)
