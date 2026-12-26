@@ -957,7 +957,13 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     args_dict["settings.task.provenance"] = {k: "schema 3" for k in patched}
     _resolve_setup_config_ports(args_dict, prepared.setup, patched)
     bound = prepared.bound
-    patched["valve_s_for_ul"] = bound.valve_s_for_ul  # the bound, checked fits
+
+    def valve_s_for_ul(port: int | str, ul: float) -> float:
+        """Open time from the bound, checked fits (a plain function, as v2 injects:
+        hooks compare deep copies of the settings, and a bound method copies its run)."""
+        return bound.valve_s_for_ul(port, ul)
+
+    patched["valve_s_for_ul"] = valve_s_for_ul
     _resolve_camera_failure(args_dict, prepared.setup)
     _resolve_record_cameras(args_dict, patched)
     _resolve_host_session(args_dict)
