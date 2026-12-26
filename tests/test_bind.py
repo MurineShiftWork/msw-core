@@ -257,3 +257,30 @@ def test_a_stale_calibration_warns(tmp_path: Path) -> None:
     )
     assert bound.valves[1].stale
     assert any("valve 1: calibration is" in w for w in bound.warnings)
+
+
+def test_a_stored_fit_is_used_and_an_edited_one_refused(tmp_path: Path) -> None:
+    from murineshiftwork.logic.calibration.stored_fit import fit_record
+
+    machine = _machine()
+    cal = machine["boxes"]["box"]["valves"][1]["calibration"]
+    pairs = [[p["open_s"], p["volume_ul"]] for p in cal["points"]]
+    cal["fit"] = fit_record(pairs, "linear")
+    bound = bind(
+        _run(_tree(tmp_path / "a", machine)),
+        _host(),
+        simulate=True,
+        claims=CLAIMS,
+        now=NOW,
+    )
+    assert bound.valves[1].stored
+    assert not any("no stored fit" in w for w in bound.warnings)
+    cal["fit"]["coefficients"]["a"] += 1.0
+    with pytest.raises(BindError, match="valve 1: the stored linear coefficients"):
+        bind(
+            _run(_tree(tmp_path / "b", machine)),
+            _host(),
+            simulate=True,
+            claims=CLAIMS,
+            now=NOW,
+        )

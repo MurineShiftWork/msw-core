@@ -38,7 +38,6 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Final
@@ -70,6 +69,7 @@ class ValveFit:
     measured_at: str
     age_days: int | None
     stale: bool
+    stored: bool
     s_for_ul: Callable[[float], float] = field(repr=False, compare=False)
 
     def record(self) -> dict[str, Any]:
@@ -81,6 +81,7 @@ class ValveFit:
                 samples[str(volume)] = f"<{type(exc).__name__}: {exc}>"
         return {
             "fit_model": self.fit_model,
+            "stored_fit": self.stored,
             "measured_at": self.measured_at,
             "age_days": self.age_days,
             "stale": self.stale,
@@ -462,6 +463,8 @@ def _valves(
     problems: list[str],
     warnings: list[str],
 ) -> dict[int, ValveFit]:
+    from murineshiftwork.logic.calibration.stored_fit import s_for_ul_function
+
     policy = settings.get("calibration_policy") or {}
     stale_days = policy.get("stale_days")
     now = now or datetime.now(UTC)
@@ -471,12 +474,14 @@ def _valves(
         if not cal:
             continue
         model = (cal.get("fit") or {}).get("model") or "exponential"
-        points = [[p["open_s"], p["volume_ul"]] for p in cal["points"]]
         try:
-            s_for_ul = _fit(tuple(tuple(p) for p in points), model)
-        except Exception as exc:  # noqa: BLE001 - a fit that fails refuses the run
-            problems.append(f"valve {number}: the calibration does not fit: {exc}")
+            s_for_ul, stored = s_for_ul_function(cal)
+            s_for_ul(VALVE_SAMPLE_UL[0])
+        except ValueError as exc:  # StoredFitError, or points that do not fit
+            problems.append(f"valve {number}: {exc}")
             continue
+        if not stored:
+            warnings.append(f"valve {number}: no stored fit; fitted the points at bind")
         measured = _aware(cal.get("measured_at"))
         age = (now - measured).days if measured else None
         stale = bool(stale_days and age is not None and age > stale_days)
@@ -491,21 +496,10 @@ def _valves(
             measured_at=measured.isoformat() if measured else "",
             age_days=age,
             stale=stale,
+            stored=stored,
             s_for_ul=s_for_ul,
         )
     return out
-
-
-@cache
-def _fit(points: tuple[tuple[float, ...], ...], model: str) -> Callable[[float], float]:
-    """The v2 fit of one calibration; one fit per distinct calibration per process."""
-    from murineshiftwork.logic.config.models import ValveCalibration as V2Calibration
-
-    fit = V2Calibration(points=[list(p) for p in points], fit_model=model)
-    # v2 refits on every call; the answer for a volume never changes
-    s_for_ul = cache(fit.s_for_ul)
-    s_for_ul(VALVE_SAMPLE_UL[0])
-    return s_for_ul
 
 
 def _int_key(item: tuple[Any, Any]) -> int:

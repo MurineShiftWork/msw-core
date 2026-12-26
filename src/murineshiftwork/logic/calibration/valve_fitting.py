@@ -95,10 +95,27 @@ def fit(points: list[list[float]], fit_model: str) -> tuple[float, ...]:
 
 def predict(points: list[list[float]], fit_model: str, s: np.ndarray) -> np.ndarray:
     """Evaluate the fitted model at the given open-time array."""
-    params = fit(points, fit_model)
+    return predict_with(fit(points, fit_model), fit_model, s)
+
+
+def predict_with(
+    params: tuple[float, ...], fit_model: str, s: np.ndarray
+) -> np.ndarray:
+    """Evaluate the model with given coefficients at the open-time array."""
     if fit_model == "linear":
         return _linear_model(s, *params)
     return _exp_model(s, *params)
+
+
+def r_squared(
+    points: list[list[float]], fit_model: str, params: tuple[float, ...]
+) -> float:
+    """Coefficient of determination of ``params`` on the positive-volume points."""
+    s, ul = clean_points(points)
+    ul_pred = predict_with(params, fit_model, s)
+    ss_res = float(np.sum((ul - ul_pred) ** 2))
+    ss_tot = float(np.sum((ul - ul.mean()) ** 2))
+    return 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
 
 
 def ul_for_s(points: list[list[float]], fit_model: str, open_s: float) -> float:
@@ -117,6 +134,16 @@ def ul_for_s(points: list[list[float]], fit_model: str, open_s: float) -> float:
 
 
 def s_for_ul(points: list[list[float]], fit_model: str, volume_ul: float) -> float:
+    """Open time (s) for a volume, fitting the points first; see :func:`s_for_ul_with`."""
+    return s_for_ul_with(points, fit_model, fit(points, fit_model), volume_ul)
+
+
+def s_for_ul_with(
+    points: list[list[float]],
+    fit_model: str,
+    params: tuple[float, ...],
+    volume_ul: float,
+) -> float:
     """Invert the fitted model numerically via dense sampling.
 
     Sampling is used rather than an analytical inverse because the analytical
@@ -131,7 +158,7 @@ def s_for_ul(points: list[list[float]], fit_model: str, volume_ul: float) -> flo
     s_min, s_max = pts[0][0], pts[-1][0]
     margin = (s_max - s_min) * 0.5
     s_dense = np.linspace(max(0.0, s_min - margin), s_max + margin, 4000)
-    ul_dense = predict(points, fit_model, s_dense)
+    ul_dense = predict_with(params, fit_model, s_dense)
     ul_lo, ul_hi = float(ul_dense.min()), float(ul_dense.max())
     if volume_ul < ul_lo or volume_ul > ul_hi:
         logging.warning(
@@ -191,10 +218,7 @@ def check_quality(
                 f"fit parameter b = {b:.4f} <= 0 (curve is not exponential growth)",
             )
 
-    ul_pred = predict(points, fit_model, s)
-    ss_res = float(np.sum((ul - ul_pred) ** 2))
-    ss_tot = float(np.sum((ul - ul.mean()) ** 2))
-    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+    r2 = r_squared(points, fit_model, params)
     if r2 < r2_threshold:
         return (
             False,

@@ -53,6 +53,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from murineshiftwork.logic.calibration.stored_fit import fit_record
 from murineshiftwork.logic.migrate.aliases import Alias, AliasTable
 
 SCHEMA_VERSION = 3
@@ -505,6 +506,13 @@ class Migrator:
                 "fit": {"model": fit_model},
                 "provenance": {"source": "migrated"},
             }
+            pairs = [[p["open_s"], p["volume_ul"]] for p in record["points"]]
+            try:
+                record["fit"] = fit_record(pairs, fit_model)
+            except ValueError as exc:
+                self.note(
+                    f"{where}: valve {n}: no fit stored, the points do not fit: {exc}"
+                )
             if note:
                 record["provenance"]["note"] = " ".join(str(note).split())
             valves[n] = {"calibration": record}
