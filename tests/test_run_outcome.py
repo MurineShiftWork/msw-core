@@ -65,3 +65,17 @@ def test_the_outcome_is_in_the_session_yaml_before_the_post_hooks(
     out = yaml.safe_load(path.read_text())["outcome"]
     assert (out["exit_code"], out["result"]) == (1, "aborted")
     assert out["cameras"]["lost"] == ["g/b"]
+
+
+def test_the_hooks_output_is_recorded_after_the_post_hooks(tmp_path):
+    from murineshiftwork.logic import task_process as tpm
+
+    tp = tpm.TaskProcess.__new__(tpm.TaskProcess)
+    tp.session_paths = {"session_file_path": str(tmp_path / "s")}
+    tp._hook_ctx = SimpleNamespace(output={})
+    tp._record_hook_output()
+    assert not (tmp_path / "s.msw.session.yaml").exists()
+    tp._hook_ctx.output["labwatch"] = {"end": {"ok": False, "reason": "HTTP 503"}}
+    tp._record_hook_output()
+    data = yaml.safe_load((tmp_path / "s.msw.session.yaml").read_text())
+    assert data["hook_output"]["labwatch"]["end"]["reason"] == "HTTP 503"

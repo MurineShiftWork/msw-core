@@ -639,6 +639,7 @@ class TaskProcess:
                     run_post_hooks(self._post_hooks, self._hook_ctx)
                 except SessionAbortError as exc:
                     post_exc = exc
+                self._record_hook_output()
             if self.session_paths:
                 _container = Path(self.session_paths["session_folder"]).parent
                 finalize_acquisition_in_session(
@@ -672,6 +673,20 @@ class TaskProcess:
             raise TaskFailedError(
                 f"task {self.task_name!r} failed: {task_exc!r}"
             ) from task_exc
+
+    def _record_hook_output(self) -> None:
+        """The hooks' ``output`` in the session YAML (``hook_output``), after the
+        post-task hooks: what they report, e.g. whether a push reached its server,
+        stays with the session. Nothing when no hook wrote any."""
+        output = getattr(self._hook_ctx, "output", None)
+        if not output or not self.session_paths:
+            return
+        try:
+            update_session_yaml(
+                self.session_paths["session_file_path"], hook_output=dict(output)
+            )
+        except Exception:  # noqa: BLE001 - the record must not stop the teardown
+            logging.exception("could not record the hooks' output")
 
     def _record_outcome(self, status: str) -> None:
         """The session YAML's ``outcome``: ``status`` (complete, stopped, aborted)
