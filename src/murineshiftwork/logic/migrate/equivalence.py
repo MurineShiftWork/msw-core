@@ -222,14 +222,22 @@ class Equivalence:
         aliases: Mapping,
         task_dirs: Mapping[str, Path],
         extra_files: Sequence[Path] = (),
+        *,
+        source: Any = None,
+        labelled: bool = False,
     ):
+        """``source`` (a ``RunSource``) is recorded in every run. ``labelled``
+        resolves with each value's file and line (one run: ``msw run --v3``);
+        the bulk tools resolve the bare document, which is cheaper."""
+        import dataclasses
+
         from murineshiftwork.config import load_config, load_yaml
         from murineshiftwork.config.resolve import file_reference_loader
 
         self.root = Path(v3_root)
         self.map = map_data
         self.table = AliasTable(aliases)
-        self.loaded = load_config(self.root, list(extra_files))
+        self.loaded = load_config(self.root, list(extra_files), source=source)
         excluded = map_data.get("excluded") or {}
         self.excluded_setups = set(excluded.get("setups") or [])
         self.excluded_subjects = set(excluded.get("subjects") or [])
@@ -250,6 +258,12 @@ class Equivalence:
             )
         self.problems = [p for pkg in self.packages.values() for p in pkg.problems]
         self.document = self._augment()
+        # what resolve reads: the document, or the loaded config around it
+        self.config: Any = (
+            dataclasses.replace(self.loaded, document=self.document)
+            if labelled
+            else self.document
+        )
         self._reach_cache: dict[str, tuple[str, ...]] = {}
         self._unreached_paths: dict[str, set] = defaultdict(set)
         loader = file_reference_loader(self.root)
@@ -305,11 +319,13 @@ class Equivalence:
         combo: Mapping,
         run_id: str | None = None,
         overrides: Mapping[str, Any] | None = None,
+        files: Sequence[Any] = (),
     ) -> Any:
         """The schema 3 request for a baseline combination.
 
         v2 ran procedures as tasks with a subject; schema 3 runs them without one.
-        ``overrides`` are run-level settings.
+        ``overrides`` are run-level settings; ``files`` the extra files' ``FileRef``
+        (record only).
         """
         from murineshiftwork.config import RunRequest
 
@@ -317,6 +333,8 @@ class Equivalence:
         kw: dict[str, Any] = {"run_id": run_id} if run_id else {}
         if overrides:
             kw["overrides"] = overrides
+        if files:
+            kw["files"] = tuple(files)
         proc = self.table.procedure(task)
         if proc:
             return RunRequest.procedure_run(combo["setup"], proc, preset=mode, **kw)
@@ -340,7 +358,7 @@ class Equivalence:
         request = request or self.request(combo, run_id)
         if request.kind == "procedure":
             return resolve(
-                self.document,
+                self.config,
                 request,
                 package_defaults=pkg.settings,
                 package_presets=pkg.modes,
@@ -348,7 +366,7 @@ class Equivalence:
                 claims=self.claims,
             ).run
         return resolve(
-            self.document,
+            self.config,
             request,
             package_defaults=pkg.settings,
             task_version=pkg.version,
