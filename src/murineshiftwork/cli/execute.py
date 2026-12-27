@@ -2,6 +2,7 @@ import contextlib
 import datetime
 import logging
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from murineshiftwork.hardware.camera.session import (
     reset_run_sessions,
 )
 from murineshiftwork.hardware.simulate_guard import mark_simulated
+from murineshiftwork.logic.interrupts import interrupts_raise
 from murineshiftwork.logic.machine_config import (
     get_machine_config_path,
     resolve_config_dir,
@@ -256,6 +258,9 @@ def run_task(**args_dict):
     # From here on every real device open refuses in a --simulate run (also in the task's
     # child process), so a task that builds its own connection cannot reach the rig.
     mark_simulated(ctx.simulate)
+    # Ctrl+Break and closing the console (Windows) stop a run as Ctrl+C does
+    if threading.current_thread() is threading.main_thread():
+        interrupts_raise()
     reset_run_sessions()
     reset_operator_stop()
     stale_camera_groups = args_dict.pop("setup_camera_groups", None)

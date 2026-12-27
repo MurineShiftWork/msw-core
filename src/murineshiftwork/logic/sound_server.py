@@ -32,7 +32,6 @@ import contextlib
 import logging
 import multiprocessing as mp
 import os
-import signal
 import sys
 import time
 
@@ -87,7 +86,9 @@ def _server_main(
     ``--real`` passes both True to measure the get-loop with the live PortAudio callback thread active.
     """
     # Ctrl+C reaches every process in the console; the parent stops this one.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    from murineshiftwork.logic.interrupts import ignore_interrupts
+
+    ignore_interrupts()
     from murineshiftwork.logic.parent_watch import exit_with_parent
 
     exit_with_parent("msw-sound-server")
