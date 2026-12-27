@@ -333,9 +333,9 @@ def v3_tree(tmp_path, monkeypatch):
         def __init__(self, root, migrate, extra_files=()):
             self.root = tmp_path
 
-        def setup_camera_groups(self, setup, **kw):
+        def setup_check(self, setup, **kw):
             asked.append(("groups", kw.get("host_set")))
-            return list(groups)
+            return list(groups), bound
 
         def prepare(self, setup, subject, task, mode=None, **kw):
             asked.append((setup, subject, task))
@@ -343,7 +343,10 @@ def v3_tree(tmp_path, monkeypatch):
             return SimpleNamespace(
                 setup=SetupConfig(name=setup, cameras=list(groups)),
                 settings={"record_video": True, "record_cameras": ["top"]},
+                bound=bound,
             )
+
+    bound = SimpleNamespace(paths={"data": str(tmp_path / "host-data")}, host_set={})
 
     monkeypatch.setattr(run_v3, "V3Config", FakeV3)
     monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)
@@ -367,6 +370,27 @@ def test_v3_with_a_task_checks_what_its_run_records(v3_tree, capsys):
     assert v3_tree[0] == ("rig", "s1", "t")
     check_cameras("rig", task="t", v3=V3, as_json=True)
     assert v3_tree[-2] == ("rig", "_test_subject", "t")
+
+
+def test_v3_takes_the_data_dir_as_a_run_does(v3_tree, monkeypatch, tmp_path):
+    from murineshiftwork.cli import evaluate
+
+    seen: list[str] = []
+    real = evaluate._resolve_camera_groups
+
+    def spy(args, setup_config):
+        seen.append(args["out_path"])
+        return real(args, setup_config)
+
+    monkeypatch.setattr(evaluate, "_resolve_camera_groups", spy)
+    check_cameras("rig", v3=V3, as_json=True)
+    check_cameras("rig", task="t", v3=V3, as_json=True)
+    check_cameras("rig", v3={**V3, "out_path": str(tmp_path / "o")}, as_json=True)
+    assert seen == [
+        str(tmp_path / "host-data"),
+        str(tmp_path / "host-data"),
+        str((tmp_path / "o").resolve()),
+    ]
 
 
 def test_v3_passes_host_values_to_the_bind(v3_tree, capsys):
@@ -426,7 +450,7 @@ def test_v3_task_without_record_video_checks_the_video_groups(
 
     def prepare(self, *a, **kw):
         out = real(self, *a, **kw)
-        return SimpleNamespace(setup=out.setup, settings={})
+        return SimpleNamespace(setup=out.setup, settings={}, bound=out.bound)
 
     monkeypatch.setattr(run_v3.V3Config, "prepare", prepare)
     assert check_cameras("rig", task="t", v3=V3) == 0

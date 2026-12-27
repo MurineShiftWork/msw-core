@@ -977,6 +977,16 @@ def make_subparser_cameras(sub_parsers):
     )
     pc.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
     pc.add_argument(
+        "-o",
+        "--out-path",
+        type=str,
+        default="",
+        dest="out_path",
+        help="Data dir the camera configs are written under, as msw run -o "
+        "(default: as a run picks it: --v3 the host file paths.data, else the v2 "
+        "machine config)",
+    )
+    pc.add_argument(
         "-s",
         "--subject",
         type=str,
@@ -1013,6 +1023,16 @@ def make_subparser_cameras(sub_parsers):
         "--json", action="store_true", dest="as_json", help="Print results as JSON"
     )
     pr.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    pr.add_argument(
+        "-o",
+        "--out-path",
+        type=str,
+        default="",
+        dest="out_path",
+        help="Data dir the camera configs are written under, as msw run -o "
+        "(default: as a run picks it: --v3 the host file paths.data, else the v2 "
+        "machine config)",
+    )
     _add_v3_args(pr)
     pr.set_defaults(func=run_cameras_reset)
 

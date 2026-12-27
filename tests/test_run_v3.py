@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -346,7 +347,7 @@ def test_the_session_records_where_its_data_went() -> None:
 def test_the_tree_source_is_its_git_revision_and_dirty_state(tmp_path) -> None:
     import subprocess
 
-    from murineshiftwork.logic.run_v3 import tree_source
+    from murineshiftwork.logic.run_v3 import state_dirty, tree_source
 
     assert tree_source(tmp_path).kind == "dir"
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -357,9 +358,14 @@ def test_the_tree_source_is_its_git_revision_and_dirty_state(tmp_path) -> None:
     subprocess.run([*git, "commit", "-qm", "c", "--no-gpg-sign"], check=True)
     clean = tree_source(tmp_path)
     assert (clean.kind, clean.dirty, len(clean.revision)) == ("git", False, 40)
+    assert state_dirty(tmp_path) is False
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "s.yaml").write_text("y: 1\n")
-    assert tree_source(tmp_path).dirty
+    assert tree_source(tmp_path).dirty is False  # runs write state/
+    assert state_dirty(tmp_path) is True
+    (tmp_path / "setups" / "a.yaml").write_text("x: 2\n")
+    assert tree_source(tmp_path).dirty is True
+    assert state_dirty(tmp_path / "missing") is None
 
 
 def test_the_config_block_records_extra_files_and_the_migration(tmp_path) -> None:
@@ -387,3 +393,106 @@ def test_the_config_block_records_extra_files_and_the_migration(tmp_path) -> Non
     )
     assert block["files"] == [{"path": str(extra), "sha256": ref.sha256}]
     assert block["migrate"] == migrate
+    assert "state_dirty" not in block["source"]
+    block = config_block(
+        PreparedRun(request, run, None, {}, None, state_dirty=True), "b"
+    )
+    assert block["source"] == {"state_dirty": True}
+
+
+def _run_with(settings: dict, provenance: dict | None = None) -> Any:
+    return SimpleNamespace(settings=settings, provenance=provenance or {})
+
+
+def test_task_settings_the_table_cannot_carry_are_refused() -> None:
+    from murineshiftwork.config.run import Source
+
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+    from murineshiftwork.logic.run_v3 import RunV3Error, _refuse_unmapped
+
+    run = _run_with(
+        {
+            "tasks": {
+                "t": {"n_max_trial": 5, "stop": {"max_trials": {"value": 3}}},
+                "other": {"anything": 1},
+            },
+            "barcode": {"bit_duration_s": 0.01},
+        },
+        {
+            "/settings/tasks/t/n_max_trial": Source(
+                level="setup", origin="setups/s.yaml", line=7
+            )
+        },
+    )
+    with pytest.raises(RunV3Error) as info:
+        _refuse_unmapped(AliasTable(_TABLE), "t", run)
+    assert str(info.value) == (
+        "settings refused under --v3 (the task would not see them): "
+        "settings.tasks.t.n_max_trial (setups/s.yaml:7): no alias for t; "
+        "nearest: n_max_trials"
+    )
+
+
+def test_mapped_derived_and_dropped_task_settings_pass() -> None:
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+    from murineshiftwork.logic.run_v3 import unmapped_settings
+
+    table = AliasTable(
+        {
+            **_TABLE,
+            "tasks": {
+                **_TABLE["tasks"],
+                "t": {
+                    "moved": ["n_max_trials"],
+                    "keys": {
+                        "old_key": {"status": "dropped", "reason": "unused"},
+                        "port": {
+                            "status": "derived-at-bind",
+                            "from": ["settings.tasks.t.port_name"],
+                        },
+                    },
+                },
+            },
+        }
+    )
+    run = _run_with(
+        {"tasks": {"t": {"n_max_trials": 5, "old_key": 1, "port_name": "a", "e": {}}}}
+    )
+    assert unmapped_settings(table, "t", run) == []
+
+
+def test_procedure_settings_the_table_cannot_carry_are_refused() -> None:
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+    from murineshiftwork.logic.run_v3 import unmapped_settings
+
+    run = _run_with({"procedures": {"flush": {"N_FLUSH_CYCLES": 3, "N_FLUSH": 1}}})
+    assert unmapped_settings(AliasTable(_TABLE), "flush", run) == [
+        "settings.procedures.flush.N_FLUSH (?): no alias for flush; "
+        "nearest: N_FLUSH_CYCLES"
+    ]
+
+
+def test_ts_names_the_nearest_key() -> None:
+    from murineshiftwork.logic.run_v3 import RunV3Error
+
+    with pytest.raises(
+        RunV3Error, match="n_max_trial: no alias for t; nearest: n_max_trials"
+    ):
+        _overrides("t", "n_max_trial=3")
+
+
+def test_the_data_dir_is_minus_o_then_the_host_then_the_v2_default(
+    tmp_path, monkeypatch
+) -> None:
+    from murineshiftwork.logic.run_v3 import data_dir
+
+    monkeypatch.setenv("MSW_DATA_DIR", str(tmp_path / "v2"))
+    host = SimpleNamespace(paths={"data": "/host"}, host_set={})
+    assert data_dir(host, str(tmp_path / "o")) == (str(tmp_path / "o"), "-o")
+    assert data_dir(host) == ("/host", "host")
+    cli = SimpleNamespace(
+        paths={"data": "/cli"}, host_set={"paths.data": "cli:--host-set"}
+    )
+    assert data_dir(cli) == ("/cli", "--host-set")
+    none = SimpleNamespace(paths={}, host_set={})
+    assert data_dir(none) == (str(tmp_path / "v2"), "v2 default")
