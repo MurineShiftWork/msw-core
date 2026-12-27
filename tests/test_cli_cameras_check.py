@@ -292,3 +292,104 @@ def test_run_cameras_check_takes_either_form(monkeypatch, setup, flag, code):
         cameras.run_cameras_check(setup=setup, setup_flag=flag)
     assert exc.value.code == code
     assert seen == (["rig"] if code == 0 else [])
+
+
+# --- schema 3 ---
+
+
+@pytest.fixture
+def v3_tree(tmp_path, monkeypatch):
+    """A stand-in V3Config: the setup's groups, and per task a prepared run whose
+    settings choose the cameras (as by_task does)."""
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic import run_v3
+    from murineshiftwork.logic.config.models import CameraGroup, SetupConfig
+
+    (tmp_path / "ensemble.yaml").write_text("agents: []\n")
+    monkeypatch.setenv("MSW_DATA_DIR", str(tmp_path / "data"))
+    groups = [
+        CameraGroup(
+            name="behaviour",
+            backend="flir_bonsai",
+            units=[{"name": "top"}, {"name": "side"}],
+        ),
+        CameraGroup(
+            name="pupil",
+            backend="rce",
+            record="always",
+            units=[{"name": "eye"}],
+            settings={"config": "ensemble.yaml"},
+        ),
+    ]
+    asked: list[tuple] = []
+
+    class FakeV3:
+        def __init__(self, root, migrate, extra_files=()):
+            self.root = tmp_path
+
+        def setup_camera_groups(self, setup):
+            return list(groups)
+
+        def prepare(self, setup, subject, task, mode=None, **kw):
+            asked.append((setup, subject, task))
+            return SimpleNamespace(
+                setup=SetupConfig(name=setup, cameras=list(groups)),
+                settings={"record_video": True, "record_cameras": ["top"]},
+            )
+
+    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
+    monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)
+    return asked
+
+
+V3 = {"config_v3": "tree", "v3_migrate": "m", "v3_files": []}
+
+
+def test_v3_checks_every_camera_of_the_setup(v3_tree, capsys):
+    assert check_cameras("rig", v3=V3) == 0
+    assert "3/3 camera(s) ready in 2 group(s)" in capsys.readouterr().out
+    assert closed_all()
+
+
+def test_v3_with_a_task_checks_what_its_run_records(v3_tree, capsys):
+    code = check_cameras("rig", task="t", v3=V3, subject="s1", as_json=True)
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [u["name"] for u in data["groups"][0]["units"]] == ["top"]
+    assert v3_tree == [("rig", "s1", "t")]
+    check_cameras("rig", task="t", v3=V3, as_json=True)
+    assert v3_tree[-1] == ("rig", "_test_subject", "t")
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"v3": {**V3, "v3_migrate": None}}, "--v3-migrate is required"),
+        ({"v3": V3, "config_dir": "v2"}, "-cd not taken with --v3"),
+        ({"subject": "s1"}, "-s is taken with --v3 only"),
+    ],
+    ids=["no-migrate", "with-cd", "subject-without-v3"],
+)
+def test_v3_option_errors_exit_2(v3_tree, capsys, kw, message):
+    assert check_cameras("rig", as_json=True, **kw) == 2
+    assert message in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_the_cli_takes_the_v3_options():
+    args = parse_args(
+        [
+            "cameras",
+            "check",
+            "rig",
+            "-t",
+            "seq",
+            "-s",
+            "m1",
+            "--v3",
+            "t",
+            "--v3-migrate",
+            "m",
+        ]
+    )
+    assert (args["subject"], args["config_v3"], args["v3_migrate"]) == ("m1", "t", "m")

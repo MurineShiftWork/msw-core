@@ -958,6 +958,15 @@ def make_subparser_cameras(sub_parsers):
         help="Print the per-group and per-camera results as JSON",
     )
     pc.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    pc.add_argument(
+        "-s",
+        "--subject",
+        type=str,
+        default="",
+        help="With --v3 and --task: the subject whose run is checked "
+        "(default _test_subject); its settings may choose cameras",
+    )
+    _add_v3_args(pc)
     pc.set_defaults(func=run_cameras_check)
 
     pr = sub.add_parser(
