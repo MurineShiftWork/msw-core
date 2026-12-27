@@ -631,12 +631,14 @@ class TaskProcess:
             # a schema 3 run's state changes go to the tree before the post-task
             # hooks, so a hook pushing the session carries them and their outcome
             self._finish_v3_state()
+            status = self._end_status(exc_type, task_exc)
+            # how the run ended, also before the hooks (logic/run_outcome.py)
+            self._record_outcome(status)
             if self._hook_ctx is not None:
                 try:
                     run_post_hooks(self._post_hooks, self._hook_ctx)
                 except SessionAbortError as exc:
                     post_exc = exc
-            status = self._end_status(exc_type, task_exc)
             if self.session_paths:
                 _container = Path(self.session_paths["session_folder"]).parent
                 finalize_acquisition_in_session(
@@ -670,6 +672,32 @@ class TaskProcess:
             raise TaskFailedError(
                 f"task {self.task_name!r} failed: {task_exc!r}"
             ) from task_exc
+
+    def _record_outcome(self, status: str) -> None:
+        """The session YAML's ``outcome``: ``status`` (complete, stopped, aborted)
+        with the exit code, result and cameras of :func:`run_outcome`. An aborted
+        session exits 1, whatever its cameras did."""
+        if not self.session_paths:
+            return
+        try:
+            from murineshiftwork.logic.run_context import RunContext
+            from murineshiftwork.logic.run_outcome import run_outcome
+
+            kw = self.input_kwargs
+            ctx = kw.get("run_context") or RunContext.from_args_dict(kw)
+            outcome = run_outcome(
+                ctx,
+                kw.get("camera_groups"),
+                stopped=status == "stopped" or operator_stopped(),
+            )
+            if status == "aborted":
+                outcome.update(exit_code=1, result="aborted")
+            update_session_yaml(
+                self.session_paths["session_file_path"],
+                outcome={"status": status, **outcome},
+            )
+        except Exception:  # noqa: BLE001 - the record must not stop the teardown
+            logging.exception("could not record the run outcome")
 
     def _finish_v3_state(self) -> None:
         recorder = getattr(self, "_v3_state", None)
