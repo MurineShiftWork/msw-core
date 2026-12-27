@@ -17,8 +17,8 @@ Where each v2 file lands:
 - **Task overlays** become ``tasks/<t>.yaml`` (settings and modes), plus the map's role
   maps. Tasks that become procedures go to ``procedures/<p>.yaml`` from the map.
 - **Subjects** become ``subjects/<s>.yaml`` (identity with the subject id read from
-  the key, settings) and, when they hold task state, ``subjects/<s>.state.yaml``, a
-  fragment of the same subject.
+  the key, settings) and, when they hold task state, ``state/<s>.yaml``: the file
+  runs write the subject's state to afterwards, loaded after ``subjects/``.
 - **Host values** (executable paths, service addresses) go to ``host/<machine>.yaml``,
   the content of that machine's host file; they are never written into the tree.
 
@@ -1008,9 +1008,7 @@ class Migrator:
         for name, (subject, state) in subjects.items():
             files[f"subjects/{name}.yaml"] = {"subjects": {name: subject}}
             if state:
-                files[f"subjects/{name}.state.yaml"] = {
-                    "subjects": {name: {"state": state}}
-                }
+                files[f"state/{name}.yaml"] = {"subjects": {name: {"state": state}}}
         for name, entry in procedures.items():
             files[f"procedures/{name}.yaml"] = {"procedures": {name: entry}}
         for rel, doc in list(files.items()):

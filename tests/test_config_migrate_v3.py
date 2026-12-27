@@ -189,6 +189,9 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
     assert subject.identity.registered is None
     assert subject.identity.subject_id == SUBJECT.split("_")[0]
     assert subject.state.tasks == {"task-a": {"level": 3}}
+    # where runs write it afterwards, read after subjects/
+    assert (out / "state" / f"{SUBJECT}.yaml").is_file()
+    assert not list((out / "subjects").glob("*.state.yaml"))
 
     valve = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
     assert valve is not None and valve.points[1].volume_ul == 2.0
