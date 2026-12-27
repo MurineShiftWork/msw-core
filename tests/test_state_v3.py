@@ -282,3 +282,51 @@ def test_a_simulated_run_records_but_does_not_apply(recorder):
     assert {n["reason"] for n in record["not_applied"]} == {"simulated run"}
     tree = Path(recorder.connector.config_root)
     assert "level: 3" in (tree / "state" / "s.yaml").read_text()
+
+
+def test_the_loaded_state_is_plain_and_mutable(recorder):
+    state = recorder.task_state("t")
+    assert type(state) is dict and type(state["curriculum"]) is dict
+    state["curriculum"]["level"] = 99  # a task may change what it loaded
+    assert recorder.task_state("t")["curriculum"]["level"] == 3
+    loaded = config_io.load_subject_config("x", SUBJECT).task_state["t"]
+    loaded["curriculum"]["level"] = 4
+
+
+def test_a_negative_volume_is_refused_with_the_reason(recorder, caplog):
+    cal = ValveCalibration(
+        updated="2026-12-01T09:00:00", points=[[0.01, -0.02], *POINTS[1:]]
+    )
+    reason = "valve 1: volume at 0.01 s is -0.02 ul; schema 3 needs >= 0"
+    assert recorder._calibration_record("1", cal) == (None, reason)
+    assert config_io.update_valve_calibration("x", "s", 1, cal, force=True) is False
+    assert recorder.last_refusal == reason
+    assert reason in caplog.text
+    assert not recorder.connector.path("state").exists()
+
+
+def test_a_failed_apply_is_recorded_in_the_session_yaml(
+    recorder, monkeypatch, tmp_path
+):
+    from murineshiftwork.logic import task_process as tp_mod
+
+    written: dict = {}
+    monkeypatch.setattr(
+        tp_mod, "update_session_yaml", lambda path, **sections: written.update(sections)
+    )
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 4}})
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 5}})
+
+    def _broken(*a, **k):
+        raise RuntimeError("config tree does not load\nsecond line")
+
+    monkeypatch.setattr(recorder.connector, "apply_state", _broken)
+    tp = tp_mod.TaskProcess.__new__(tp_mod.TaskProcess)
+    tp._v3_state = recorder
+    tp.session_paths = {"session_file_path": str(tmp_path / "a")}
+    tp._finish_v3_state()
+    assert written["state_apply"] == {
+        "error": "RuntimeError: config tree does not load",
+        "pending": 2,
+        "file": "base.msw.state.jsonl",
+    }
