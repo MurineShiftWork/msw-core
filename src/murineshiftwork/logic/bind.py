@@ -9,15 +9,21 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
 2. **Versions.** The packages the run was resolved with, the claims it was validated
    with and the task package's defaults are compared with this host's. A difference
    refuses the run, or only warns under ``policy.package_mismatch: warn``.
-3. **Services.** The host's endpoints are merged over the machine's service blocks.
-   An endpoint for a service the machine does not declare is refused (a typo would
-   otherwise leave the service unconfigured).
+3. **Services.** The machine (config) declares its services; where each one is
+   (``url``) and the secrets it carries come from this host only: the host file's
+   ``services``, then ``--host-set``. A config cannot point a host secret at an
+   address of its choosing, so an endpoint or a secret reference in the config is
+   refused. A host file endpoint for a service the machine does not declare is left
+   out with a warning; a ``--host-set`` one is refused.
 4. **Claims.** Every camera group's settings, every service and every hook block of
    the run must have an installed claimant and validate against it. Resolve only
    warns about an unclaimed section, since a server may resolve for a host with
    other plugins; here the run is about to execute, so it is an error.
-5. **Paths.** ``${paths.<name>}`` and ``${env:VAR}`` are expanded in devices,
-   services and settings with this host's ``paths``. An undefined name is an error.
+5. **Paths.** ``${paths.<name>}`` is expanded in devices, services and settings
+   with this host's ``paths``; an undefined name is an error. ``${env:VAR}`` is
+   refused in config values: it would copy any variable of the host (secrets
+   included) into the settings, the session records and what is pushed. The host
+   file's own values (``paths``, ``services``) may use it.
 6. **Ports.** ``port_by_path`` becomes the device node it links to (Linux). When
    the link is missing the run is refused, unless bound for a simulated run.
 7. **Secrets.** Every ``{secret: name}`` is filled from this host (host file
@@ -27,12 +33,19 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
    calibration policy, and the stage controller settings, through the same code v2
    uses, so a bound run executes as v2 would.
 
-The result is a :class:`BoundRun`; :meth:`BoundRun.record` is ``bound.json``.
+**Run-only host values (``--host-set KEY=VALUE``)** are merged over the host file for
+one run: ``paths.<name>`` and ``services.<service>.<key>``, strings only. A secret
+is never taken from the command line (it would land in shell history and process
+lists): a key such as ``token`` is refused. ``bound.json`` names each key so set,
+with origin ``cli:--host-set``.
+
+The result is a :class:`BoundRun`; :meth:`BoundRun.to_record` is ``bound.json``.
 """
 
 from __future__ import annotations
 
 import difflib
+import re
 import socket
 import sys
 from collections.abc import Callable, Mapping
@@ -48,6 +61,89 @@ BOUND_RUN_VERSION: Final = "1.0"
 BY_PATH: Final = "/dev/serial/by-path/"
 SERIAL_TYPES: Final = frozenset({"bpod", "pulsepal", "stage_tower", "scale"})
 VALVE_SAMPLE_UL: Final = (1.0, 2.0, 5.0)
+HOST_SET_ORIGIN: Final = "cli:--host-set"
+#: a ``--host-set`` key part that names a secret: refused on the command line
+_SECRET_WORDS: Final = re.compile(
+    r"token|secret|password|passwd|credential|api_?key", re.IGNORECASE
+)
+_HOST_SET_KEY: Final = re.compile(
+    r"(?P<section>paths)\.(?P<name>[A-Za-z0-9_-]+)"
+    r"|(?P<svc_section>services)\.(?P<service>[A-Za-z0-9_-]+)\.(?P<key>[A-Za-z0-9_-]+)"
+)
+_INTERPOLATION: Final = re.compile(r"\$\$|\$\{([^}]*)\}")
+
+
+class HostSetError(ValueError):
+    """A ``--host-set`` item is malformed, names a key it may not set, or a secret."""
+
+
+def parse_host_set(items: Any) -> dict[str, str]:
+    """``--host-set KEY=VALUE`` items as ``{key: value}``, in order given.
+
+    Keys are ``paths.<name>`` or ``services.<service>.<key>``; values are strings,
+    taken as given (an empty value is refused). A key that names a secret
+    (``token``, ``password``, ``api_key`` ...) is refused: secrets are named in the
+    host file and read from where it says, never given on the command line.
+
+    Raises:
+        HostSetError: with every reason, one item per line.
+    """
+    out: dict[str, str] = {}
+    problems: list[str] = []
+    for item in items or ():
+        key, sep, value = str(item).partition("=")
+        key = key.strip()
+        if not sep or not key:
+            problems.append(f"--host-set {item!r}: expected KEY=VALUE")
+            continue
+        match = _HOST_SET_KEY.fullmatch(key)
+        if match is None:
+            problems.append(
+                f"--host-set {key}: only paths.<name> and services.<service>.<key> "
+                "are host values"
+            )
+            continue
+        if any(_SECRET_WORDS.search(part) for part in key.split(".")[1:]):
+            problems.append(
+                f"--host-set {key}: secrets are never given on the command line; "
+                "name them in the host file"
+            )
+            continue
+        if not value:
+            problems.append(f"--host-set {key}: empty value")
+            continue
+        if key in out and out[key] != value:
+            problems.append(f"--host-set {key}: given twice with different values")
+            continue
+        out[key] = value
+    if problems:
+        raise HostSetError("\n".join(problems))
+    return out
+
+
+def apply_host_set(host: Any, values: Mapping[str, str]) -> Any:
+    """The host file with ``values`` (:func:`parse_host_set`) merged over it.
+
+    Raises:
+        HostSetError: a value would replace a secret reference of the host file.
+    """
+    if not values:
+        return host
+    paths = dict(host.paths)
+    services = {name: dict(block or {}) for name, block in host.services.items()}
+    for key, value in values.items():
+        parts = key.split(".")
+        if parts[0] == "paths":
+            paths[parts[1]] = value
+            continue
+        block = services.setdefault(parts[1], {})
+        if _is_secret_ref(block.get(parts[2])):
+            raise HostSetError(
+                f"--host-set {key}: the host file names a secret there; secrets "
+                "are never given on the command line"
+            )
+        block[parts[2]] = value
+    return host.model_copy(update={"paths": paths, "services": services})
 
 
 class BindError(Exception):
@@ -108,6 +204,8 @@ class BoundRun:
         secrets: secret name to where it was read from (never the value).
         warnings: what bind accepted but the operator should know.
         simulated: bound for a simulated run (missing device links allowed).
+        host_set: host keys this run set on the command line (``--host-set``), to
+            their origin; values are in ``paths`` and ``services``.
     """
 
     run: Any
@@ -123,6 +221,7 @@ class BoundRun:
     secrets: dict[str, str]
     warnings: tuple[str, ...]
     simulated: bool
+    host_set: dict[str, str] = field(default_factory=dict)
     _filled: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def secret_filled(self, section: str) -> Any:
@@ -165,6 +264,7 @@ class BoundRun:
                 "user": getpass.getuser(),
                 "machine": self.machine,
                 "simulated": self.simulated,
+                **({"overrides": dict(self.host_set)} if self.host_set else {}),
             },
             packages={
                 k: v for k, v in _installed(thaw(self.run.packages)).items() if v
@@ -218,6 +318,7 @@ def bind(
     defaults_sha256: str | None = None,
     claims: Any = None,
     now: datetime | None = None,
+    host_set: Any = (),
 ) -> BoundRun:
     """Bind ``run`` with this host's file (``host``, else the host lookup).
 
@@ -232,6 +333,8 @@ def bind(
             with the run's; not compared when not given.
         claims: the claim set (discovered when not given).
         now: the time valve calibrations are aged against.
+        host_set: ``--host-set KEY=VALUE`` items, merged over the host file for
+            this run (:func:`parse_host_set`).
 
     Raises:
         BindError: with every reason the run cannot be bound.
@@ -248,6 +351,11 @@ def bind(
     from murineshiftwork.config.host import load_host_file
 
     host = load_host_file() if host is None else host
+    try:
+        set_values = parse_host_set(host_set)
+        host = apply_host_set(host, set_values)
+    except HostSetError as exc:
+        raise BindError(str(exc).splitlines()) from exc
     claims = claim_set() if claims is None else claims
     problems: list[str] = []
     warnings: list[str] = []
@@ -265,8 +373,12 @@ def bind(
     mismatches = _version_mismatches(thaw(run.packages))
     devices_raw = thaw(run.devices)
     settings_raw = thaw(run.settings)
-    services = _merge_services(
-        thaw(run.machine.services), host.services, problems, warnings
+    services, from_host = _merge_services(
+        thaw(run.machine.services),
+        host.services,
+        problems,
+        warnings,
+        run_only={k for k in set_values if k.startswith("services.")},
     )
     machine_doc = {"devices": devices_raw, "services": services}
     local = run_claims_sha256(used_claims(claims, machine_doc, settings_raw))
@@ -302,7 +414,19 @@ def bind(
     # 5. paths
     paths = _expand_paths(host.paths, problems)
     devices = _expand(devices_raw, paths, "devices", problems)
-    services = _expand(services, paths, "services", problems)
+    services = {
+        name: {
+            key: _expand(
+                value,
+                paths,
+                f"services.{name}.{key}",
+                problems,
+                host=(name, key) in from_host,
+            )
+            for key, value in block.items()
+        }
+        for name, block in services.items()
+    }
     settings = _expand(settings_raw, paths, "settings", problems)
 
     # 6. ports
@@ -337,6 +461,7 @@ def bind(
         secrets=secrets,
         warnings=tuple(warnings),
         simulated=simulate,
+        host_set={key: HOST_SET_ORIGIN for key in set_values},
         _filled=filled,
     )
 
@@ -370,18 +495,38 @@ def _merge_services(
     host: Mapping[str, Any],
     problems: list[str],
     warnings: list[str],
-) -> dict[str, Any]:
-    """The machine's services with the host file's endpoints filled in.
+    run_only: set[str] = frozenset(),  # type: ignore[assignment]
+) -> tuple[dict[str, Any], set[tuple[str, str]]]:
+    """The machine's services with the host's endpoints and secrets filled in, and
+    the ``(service, key)`` pairs the host supplied.
 
-    A host endpoint for a service the machine does not declare is left out with a
-    warning: the host file serves every config on the host, and a config that does
-    not use a service runs without it.
+    The machine block (config) may not hold an endpoint (``url``, ``*_url``) or a
+    secret reference: those come from the host only. A host file endpoint for a
+    service the machine does not declare is left out with a warning (the host file
+    serves every config on the host, and a config that does not use a service runs
+    without it); a ``--host-set`` one (``run_only``) is refused, as it names this run.
     """
     out = {name: dict(block or {}) for name, block in machine.items()}
+    for name, block in sorted(out.items()):
+        for key, value in block.items():
+            if _is_endpoint(key) or _has_secret_ref(value):
+                what = "an endpoint" if _is_endpoint(key) else "a secret reference"
+                problems.append(
+                    f"services.{name}.{key}: {what} in the config; it comes from the "
+                    f"host only (host file services.{name}.{key})"
+                )
+    from_host: set[tuple[str, str]] = set()
     for name, endpoints in sorted(host.items()):
         if name not in out:
             close = difflib.get_close_matches(name, list(out), n=1, cutoff=0.75)
             hint = f"; did you mean {close[0]!r}?" if close else ""
+            given = sorted(k for k in run_only if k.split(".")[1] == name)
+            if given:
+                problems.append(
+                    f"--host-set {', '.join(given)}: the machine declares no service "
+                    f"{name!r} (declared: {sorted(out) or 'none'}){hint}"
+                )
+                continue
             warnings.append(
                 f"host file services.{name}: not used, the machine declares no such "
                 f"service (declared: {sorted(out) or 'none'}){hint}"
@@ -393,7 +538,28 @@ def _merge_services(
                     f"services.{name}.{key}: set by both the machine and the host file"
                 )
             out[name][key] = value
-    return out
+            from_host.add((name, key))
+    return out, from_host
+
+
+def _is_endpoint(key: str) -> bool:
+    return key == "url" or key.endswith("_url")
+
+
+def _is_secret_ref(value: Any) -> bool:
+    from msw_plugin_api.secrets import secret_ref_name
+
+    return secret_ref_name(value) is not None
+
+
+def _has_secret_ref(value: Any) -> bool:
+    if _is_secret_ref(value):
+        return True
+    if isinstance(value, Mapping):
+        return any(_has_secret_ref(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(_has_secret_ref(v) for v in value)
+    return False
 
 
 def _expand_paths(paths: Mapping[str, str], problems: list[str]) -> dict[str, str]:
@@ -408,11 +574,30 @@ def _expand_paths(paths: Mapping[str, str], problems: list[str]) -> dict[str, st
     return out
 
 
-def _expand(value: Any, paths: Mapping[str, str], where: str, problems: list[str]):
+def _expand(
+    value: Any,
+    paths: Mapping[str, str],
+    where: str,
+    problems: list[str],
+    *,
+    host: bool = False,
+):
+    """``value`` with ``${paths.<name>}`` expanded; ``${env:...}`` is refused unless
+    the value is the host file's own (``host``)."""
     from msw_plugin_api.interpolate import InterpolationError, interpolate
 
     if isinstance(value, str):
         if "$" not in value:
+            return value
+        if not host and any(
+            (m.group(1) or "").startswith("env:")
+            for m in _INTERPOLATION.finditer(value)
+        ):
+            problems.append(
+                f"{where}: ${{env:...}} is not taken in the config, only "
+                "${paths.<name>}; a value that differs per host belongs in the host "
+                "file's paths"
+            )
             return value
         try:
             return interpolate(value, paths)
@@ -421,11 +606,13 @@ def _expand(value: Any, paths: Mapping[str, str], where: str, problems: list[str
             return value
     if isinstance(value, Mapping):
         return {
-            k: _expand(v, paths, f"{where}.{k}", problems) for k, v in value.items()
+            k: _expand(v, paths, f"{where}.{k}", problems, host=host)
+            for k, v in value.items()
         }
     if isinstance(value, list | tuple):
         return [
-            _expand(v, paths, f"{where}.{i}", problems) for i, v in enumerate(value)
+            _expand(v, paths, f"{where}.{i}", problems, host=host)
+            for i, v in enumerate(value)
         ]
     return value
 
@@ -586,4 +773,13 @@ def _host_name() -> str:
     return socket.gethostname()
 
 
-__all__ = ["BindError", "BoundRun", "ValveFit", "bind"]
+__all__ = [
+    "HOST_SET_ORIGIN",
+    "BindError",
+    "BoundRun",
+    "HostSetError",
+    "ValveFit",
+    "apply_host_set",
+    "bind",
+    "parse_host_set",
+]

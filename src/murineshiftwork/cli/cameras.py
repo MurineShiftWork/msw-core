@@ -124,10 +124,16 @@ def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
         "task": task,
     }
     if not task:
-        groups = config.setup_camera_groups(setup)
+        groups = config.setup_camera_groups(setup, host_set=v3.get("host_set") or [])
         _resolve_camera_groups(args, SetupConfig(name=setup, cameras=groups))
         return CameraSession(args["camera_groups"])
-    prepared = config.prepare(setup, subject or "_test_subject", task, simulate=True)
+    prepared = config.prepare(
+        setup,
+        subject or "_test_subject",
+        task,
+        simulate=True,
+        host_set=v3.get("host_set") or [],
+    )
     _resolve_camera_groups(args, prepared.setup)
     return _task_session(args, dict(prepared.settings))
 
@@ -201,8 +207,8 @@ def check_cameras(
 ) -> int:
     """Preflight the cameras a run would start and print one line per camera.
 
-    ``v3`` (``config_v3``, ``v3_migrate``, ``v3_files``) takes the groups from a
-    schema 3 tree; with ``task``, those a run of it for ``subject`` starts.
+    ``v3`` (``config_v3``, ``v3_migrate``, ``v3_files``, ``host_set``) takes the
+    groups from a schema 3 tree; with ``task``, those a run of it for ``subject`` starts.
 
     Returns:
         ``EXIT_READY``, ``EXIT_NOT_READY`` or ``EXIT_CONFIG_ERROR``.
@@ -227,6 +233,8 @@ def check_cameras(
         else:
             if subject:
                 raise _ConfigError("-s is taken with --v3 only")
+            if v3 and v3.get("host_set"):
+                raise _ConfigError("--host-set is taken with --v3 only")
             cfg = resolve_config_dir(cli_override=config_dir)
             if not cfg or not Path(cfg).is_dir():
                 raise _ConfigError(
@@ -303,6 +311,7 @@ def run_cameras_check(
     config_v3: str | None = None,
     v3_migrate: str | None = None,
     v3_files: list[str] | None = None,
+    host_set: list[str] | None = None,
     **_,
 ) -> None:
     """Handler for ``msw cameras check``; the setup is positional or ``--setup``."""
@@ -319,7 +328,12 @@ def run_cameras_check(
             file=sys.stderr,
         )
         sys.exit(EXIT_CONFIG_ERROR)
-    v3 = {"config_v3": config_v3, "v3_migrate": v3_migrate, "v3_files": v3_files}
+    v3 = {
+        "config_v3": config_v3,
+        "v3_migrate": v3_migrate,
+        "v3_files": v3_files,
+        "host_set": host_set or [],
+    }
     sys.exit(
         check_cameras(
             setup,

@@ -328,8 +328,11 @@ class Migrator:
                 services[svc] = {}
                 for key, value in (svc_spec or {}).items():
                     if isinstance(value, Mapping) and set(value) == {"secret"}:
-                        # the config names the secret; its value is the host's
-                        services[svc][key] = dict(value)
+                        # which secret a service sends is the host's choice, as is
+                        # where it sends it: the config only declares the service
+                        host.setdefault("services", {}).setdefault(svc, {})[key] = dict(
+                            value
+                        )
                         continue
                     got = self._host_value(name, f"services.{svc}.{key}", value)
                     if got not in (None, ""):

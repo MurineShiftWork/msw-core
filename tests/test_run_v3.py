@@ -122,6 +122,28 @@ def test_the_cli_takes_the_tree_migrate_dir_and_extra_files() -> None:
     check_v3_args(args)
 
 
+def test_the_cli_takes_host_values_for_one_run() -> None:
+    args = _args(
+        "--host-set", "paths.data=/d", "--host-set", "services.labwatch.url=https://x"
+    )
+    assert args["host_set"] == ["paths.data=/d", "services.labwatch.url=https://x"]
+    check_v3_args(args)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("services.labwatch.token=abc", "secrets are never given on the command line"),
+        ("paths.data", "expected KEY=VALUE"),
+    ],
+)
+def test_a_bad_host_value_is_refused_before_the_run(value: str, message: str) -> None:
+    from murineshiftwork.cli.evaluate import V3ArgsError
+
+    with pytest.raises(V3ArgsError, match=message):
+        check_v3_args(_args("--host-set", value))
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -149,6 +171,7 @@ def test_real_subjects_and_calibration_tasks_run(change: dict) -> None:
         (["--v3", ""], "--v3 needs the schema 3 config tree"),
         (["--v3-migrate", "m"], "--v3-migrate without --v3"),
         (["--v3-file", "f.yaml"], "--v3-file without --v3"),
+        (["--host-set", "paths.data=/d"], "--host-set without --v3"),
     ],
 )
 def test_v3_options_without_a_tree_are_refused(argv: list[str], message: str) -> None:

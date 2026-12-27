@@ -298,7 +298,7 @@ def v3_tree(tmp_path, monkeypatch):
             self.root = tmp_path
             asked.append(f"migrate:{migrate}")
 
-        def setup_camera_groups(self, setup):
+        def setup_camera_groups(self, setup, **kw):
             asked.append(setup)
             if setup != "rig":
                 raise run_v3.RunV3Error(f"no setup {setup!r}")

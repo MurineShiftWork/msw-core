@@ -333,11 +333,13 @@ def v3_tree(tmp_path, monkeypatch):
         def __init__(self, root, migrate, extra_files=()):
             self.root = tmp_path
 
-        def setup_camera_groups(self, setup):
+        def setup_camera_groups(self, setup, **kw):
+            asked.append(("groups", kw.get("host_set")))
             return list(groups)
 
         def prepare(self, setup, subject, task, mode=None, **kw):
             asked.append((setup, subject, task))
+            asked.append(("prepare", kw.get("host_set")))
             return SimpleNamespace(
                 setup=SetupConfig(name=setup, cameras=list(groups)),
                 settings={"record_video": True, "record_cameras": ["top"]},
@@ -362,9 +364,17 @@ def test_v3_with_a_task_checks_what_its_run_records(v3_tree, capsys):
     assert code == 0
     data = json.loads(capsys.readouterr().out)
     assert [u["name"] for u in data["groups"][0]["units"]] == ["top"]
-    assert v3_tree == [("rig", "s1", "t")]
+    assert v3_tree[0] == ("rig", "s1", "t")
     check_cameras("rig", task="t", v3=V3, as_json=True)
-    assert v3_tree[-1] == ("rig", "_test_subject", "t")
+    assert v3_tree[-2] == ("rig", "_test_subject", "t")
+
+
+def test_v3_passes_host_values_to_the_bind(v3_tree, capsys):
+    v3 = {**V3, "host_set": ["paths.data=/d"]}
+    check_cameras("rig", v3=v3, as_json=True)
+    check_cameras("rig", task="t", v3=v3, as_json=True)
+    assert ("groups", ["paths.data=/d"]) in v3_tree
+    assert ("prepare", ["paths.data=/d"]) in v3_tree
 
 
 @pytest.mark.parametrize(
@@ -373,8 +383,12 @@ def test_v3_with_a_task_checks_what_its_run_records(v3_tree, capsys):
         ({"v3": {**V3, "v3_migrate": None}}, "--v3-migrate is required"),
         ({"v3": V3, "config_dir": "v2"}, "-cd not taken with --v3"),
         ({"subject": "s1"}, "-s is taken with --v3 only"),
+        (
+            {"v3": {"config_v3": None, "host_set": ["paths.data=/d"]}},
+            "--host-set is taken with --v3 only",
+        ),
     ],
-    ids=["no-migrate", "with-cd", "subject-without-v3"],
+    ids=["no-migrate", "with-cd", "subject-without-v3", "host-set-without-v3"],
 )
 def test_v3_option_errors_exit_2(v3_tree, capsys, kw, message):
     assert check_cameras("rig", as_json=True, **kw) == 2

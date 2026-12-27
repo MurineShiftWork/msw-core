@@ -684,7 +684,9 @@ def _resolve_host_session(args_dict: dict) -> None:
     """Attach to a host acquisition session and populate linked_to.
 
     Reads ``--host TYPE[:URL]`` from args_dict.  URL is optional: if omitted,
-    the backend-specific address is read from setup YAML or machine config.
+    the backend-specific address is read from setup YAML or machine config; a
+    schema 3 run takes it from its bound ``services.openephys`` only (the host
+    file or ``--host-set``), never from the v2 machine config.
 
     No-op when ``--host`` is absent or the run is simulated.  Does not overwrite ``--link-to`` if already set.
     """
@@ -707,7 +709,11 @@ def _resolve_host_session(args_dict: dict) -> None:
         if setup_config is not None:
             url = getattr(setup_config, "open_ephys_url", "") or ""
             url_source = "setup yaml open_ephys_url" if url else ""
-        if not url:
+        v3 = args_dict.get("config_v3") is not None
+        if v3 and url:
+            url_source = "host services.openephys.url"
+        if not url and not v3:
+            # v2 only: a schema 3 run takes the URL from its bound service or --host
             from murineshiftwork.logic.machine_config import (
                 get_machine_config_path,
                 read_open_ephys_url,
@@ -720,7 +726,10 @@ def _resolve_host_session(args_dict: dict) -> None:
                 args_dict,
                 session_type,
                 url,
-                "no URL: pass it as openephys:HOST or set open_ephys_url in the "
+                "no URL: pass it as openephys:HOST, or set services.openephys.url "
+                "in the host file (or --host-set)"
+                if v3
+                else "no URL: pass it as openephys:HOST or set open_ephys_url in the "
                 "setup YAML or the machine config",
             )
             return
@@ -896,6 +905,12 @@ def check_v3_args(args_dict: dict) -> None:
             f"{', '.join(ignored)} not taken with --v3: ports come from the bound "
             "devices (host file port_by_path), the config from the tree"
         )
+    from murineshiftwork.logic.bind import HostSetError, parse_host_set
+
+    try:
+        parse_host_set(args_dict.get("host_set") or [])
+    except HostSetError as exc:
+        raise V3ArgsError(str(exc).replace("\n", "; ")) from exc
     if args_dict.get("v3_migrate") is None:
         args_dict["v3_migrate"] = os.environ.get("MSW_V3_MIGRATE", "")
     if not args_dict.get("v3_migrate"):
@@ -940,6 +955,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         args_dict.get("task_mode") or None,
         simulate=bool(args_dict.get("simulate")),
         task_settings=args_dict.get("task_settings_overrides") or [],
+        host_set=args_dict.get("host_set") or [],
     )
     from murineshiftwork.logic.state_v3 import StateRecorder
 
@@ -960,7 +976,10 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         prepared.data_dir = str(Path(args_dict["out_path"]).expanduser().resolve())
         prepared.data_from = "-o"
     elif prepared.bound.paths.get("data"):
-        prepared.data_dir, prepared.data_from = prepared.bound.paths["data"], "host"
+        prepared.data_dir = prepared.bound.paths["data"]
+        prepared.data_from = (
+            "--host-set" if "paths.data" in prepared.bound.host_set else "host"
+        )
     else:
         prepared.data_dir, prepared.data_from = resolve_data_dir(), "v2 default"
         logging.warning(

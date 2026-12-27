@@ -7,7 +7,6 @@ import multiprocessing
 import queue
 import signal
 import threading
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -33,6 +32,13 @@ class _StubIngest:
                 self.send_header("Content-Length", "2")
                 self.end_headers()
                 self.wfile.write(b"{}")
+
+            def do_GET(self):  # noqa: N802 (http.server API)
+                # what a followed redirect of a POST arrives as
+                stub.requests.append((self.path, dict(self.headers), {}))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def log_message(self, *args):
                 pass
@@ -130,7 +136,7 @@ def test_post_uses_short_timeout_and_swallows_errors(monkeypatch, keep_sigint):
         seen.append(timeout)
         raise OSError("server down")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(relay_mod._OPENER, "open", fail)
     q: queue.Queue = queue.Queue()
     q.put({"trial_index": 0})
     q.put(None)
@@ -215,3 +221,145 @@ def test_exit_does_not_wait_for_a_stuck_relay(monkeypatch):
     assert time.monotonic() - t0 < 5
     assert not proc.is_alive()
     assert tp._relay_queue is None and tp._relay_proc is None
+
+
+class _Redirect:
+    """A local HTTP server answering every request with a 302 to ``location``."""
+
+    def __init__(self, location: str) -> None:
+        class Handler(BaseHTTPRequestHandler):
+            def _redirect(self):
+                self.send_response(302)
+                self.send_header("Location", location + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_POST = do_GET = _redirect  # noqa: N815 (http.server API)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_redirect_is_not_followed(stub, keep_sigint):
+    redirect = _Redirect(stub.url)
+    try:
+        q: queue.Queue = queue.Queue()
+        q.put({"trial_index": 0})
+        q.put(None)
+        TrialRelay(q, redirect.url, "rig-a", {}, bearer_token="secret").run()
+    finally:
+        redirect.close()
+    assert stub.requests == []
+
+
+def test_a_token_over_plain_http_to_another_host_is_not_sent(monkeypatch, keep_sigint):
+    sent: list = []
+    monkeypatch.setattr(relay_mod._OPENER, "open", lambda *a, **k: sent.append(a))
+    q: queue.Queue = queue.Queue()
+    q.put({"trial_index": 0})
+    q.put(None)
+    TrialRelay(q, "http://ingest.invalid", "rig-a", {}, bearer_token="t").run()
+    assert sent == []
+    q.put(None)
+    TrialRelay(q, "http://ingest.invalid", "rig-a", {}).run()  # no token: sent
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    ("host", "local"),
+    [
+        ("localhost", True),
+        ("LOCALHOST", True),
+        ("127.0.0.1", True),
+        ("127.3.2.1", True),
+        ("::1", True),
+        ("127.example.org", False),
+        ("localhost.example.org", False),
+        ("10.0.0.1", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_local_host(host, local):
+    assert relay_mod.is_local_host(host) is local
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "problem"),
+    [
+        ("https://ingest.invalid", "t", ""),
+        ("http://127.0.0.1:9", "t", ""),
+        ("http://ingest.invalid", "", ""),
+        ("http://ingest.invalid", "t", "plain http"),
+        ("ftp://ingest.invalid", "", "invalid URL"),
+        ("ingest.invalid", "", "invalid URL"),
+    ],
+)
+def test_target_problem(url, token, problem):
+    found = relay_mod.target_problem(url, token)
+    assert (problem in found) if problem else found == ""
+
+
+class _Secret:
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+
+def _prepared(services: dict):
+    from types import SimpleNamespace
+
+    bound = SimpleNamespace(secret_filled=lambda section: services)
+    return SimpleNamespace(bound=bound)
+
+
+def test_a_schema_3_run_relays_to_its_bound_service_only(monkeypatch):
+    monkeypatch.setattr(
+        "murineshiftwork.logic.machine_config.read_log_config",
+        lambda: {"log_url": "https://v2.invalid", "log_bearer_token": "v2"},
+    )
+    target = relay_mod.relay_target(
+        {
+            "v3_prepared": _prepared(
+                {"logagent": {"url": "https://lab.invalid", "token": _Secret("t3")}}
+            )
+        }
+    )
+    assert target is not None
+    assert (target.url, target.token) == ("https://lab.invalid", "t3")
+    assert "t3" not in repr(target)
+    assert relay_mod.relay_target({"v3_prepared": _prepared({})}) is None
+    v2 = relay_mod.relay_target({})
+    assert v2 is not None and (v2.url, v2.token) == ("https://v2.invalid", "v2")
+
+
+def test_relay_target_refuses_a_token_over_plain_http(caplog):
+    prepared = _prepared(
+        {"logagent": {"url": "http://lab.invalid", "token": _Secret("t3")}}
+    )
+    assert relay_mod.relay_target({"v3_prepared": prepared}) is None
+    assert "plain http" in caplog.text
+
+
+def test_the_v2_relay_config_is_not_read_during_a_schema_3_run(monkeypatch, tmp_path):
+    from murineshiftwork.logic import machine_config, state_v3
+
+    machine_file = tmp_path / "msw_machine.yaml"
+    machine_file.write_text(
+        "logagent_api_url: https://v2.invalid\nlogagent_api_token: v2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(machine_config, "_MACHINE_CONFIG_FILE", machine_file)
+    assert machine_config.read_log_config()["log_url"] == "https://v2.invalid"
+    monkeypatch.setattr(state_v3, "_ACTIVE", object())
+    assert machine_config.read_log_config() == {"log_url": "", "log_bearer_token": ""}

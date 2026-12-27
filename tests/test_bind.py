@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,12 @@ from murineshiftwork.config.claims import claim_set  # noqa: E402
 from murineshiftwork.config.host import parse_host_file  # noqa: E402
 from pydantic import BaseModel, ConfigDict  # noqa: E402
 
-from murineshiftwork.logic.bind import BindError, bind  # noqa: E402
+from murineshiftwork.logic.bind import (  # noqa: E402
+    BindError,
+    HostSetError,
+    bind,
+    parse_host_set,
+)
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
 
@@ -234,17 +240,12 @@ def test_secrets_are_filled_and_only_their_source_recorded(
     host_file.write_text("schema_version: 3\nmachine: rig\n", encoding="utf-8")
     monkeypatch.setenv("MSW_MACHINE_CONFIG", str(host_file))
     monkeypatch.setenv("HOME", str(tmp_path))
-    run = _run(
-        _tree(
-            tmp_path / "t",
-            _machine(services={"lab": {"token": {"secret": "lab_token"}}}),
-        )
-    )
-    assert run.secrets_required == ("lab_token",)
+    run = _run(_tree(tmp_path / "t"))
+    host = _host(services={"lab": {"token": {"secret": "lab_token"}}})
     with pytest.raises(BindError, match="secret lab_token"):
-        bind(run, _host(), simulate=True, claims=CLAIMS)
+        bind(run, host, simulate=True, claims=CLAIMS)
     monkeypatch.setenv("MSW_SECRET_LAB_TOKEN", "s3cret")
-    bound = bind(run, _host(), simulate=True, claims=CLAIMS)
+    bound = bind(run, host, simulate=True, claims=CLAIMS)
     assert bound.secret_filled("services")["lab"]["token"].reveal() == "s3cret"
     assert bound.secrets == {"lab_token": "env"}
     assert "s3cret" not in repr(bound) and "s3cret" not in str(bound.record())
@@ -311,3 +312,95 @@ def test_a_host_service_close_to_a_declared_one_names_it(run: Any) -> None:
         run, _host(services={"labb": {"url": "x"}}), simulate=True, claims=CLAIMS
     )
     assert any("did you mean 'lab'?" in w for w in bound.warnings)
+
+
+def test_env_interpolation_in_the_config_is_refused(tmp_path: Path) -> None:
+    machine = _machine()
+    machine["devices"]["camera-config"]["device"] = "${env:MSW_SECRET_X}/card"
+    with pytest.raises(BindError) as info:
+        bind(_run(_tree(tmp_path, machine)), _host(), simulate=True, claims=CLAIMS)
+    assert info.value.problems == [
+        "devices.camera-config.device: ${env:...} is not taken in the config, only "
+        "${paths.<name>}; a value that differs per host belongs in the host file's "
+        "paths"
+    ]
+
+
+def test_env_interpolation_in_the_host_file_is_kept(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MSW_TEST_LAB_HOST", "lab-host")
+    host = _host(
+        paths={"sounds": "${env:MSW_TEST_LAB_HOST}/snd"},
+        services={"lab": {"url": "https://${env:MSW_TEST_LAB_HOST}"}},
+    )
+    bound = bind(run, host, simulate=True, claims=CLAIMS)
+    assert bound.services["lab"]["url"] == "https://lab-host"
+    assert bound.devices["camera-config"]["device"] == "lab-host/snd/card"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [{"url": "https://elsewhere"}, {"token": {"secret": "db_password"}}],
+)
+def test_an_endpoint_or_secret_in_the_config_is_refused(
+    tmp_path: Path, block: dict
+) -> None:
+    run = _run(_tree(tmp_path, _machine(services={"lab": block})))
+    with pytest.raises(BindError, match=r"services\.lab\.\w+: an? .* in the config"):
+        bind(run, _host(), simulate=True, claims=CLAIMS)
+
+
+def test_host_set_merges_over_the_host_file_for_one_run(run: Any) -> None:
+    host = _host(services={"lab": {"url": "https://lab-a"}})
+    bound = bind(
+        run,
+        host,
+        simulate=True,
+        claims=CLAIMS,
+        host_set=["paths.sounds=/other", "services.lab.url=https://lab-b"],
+    )
+    assert bound.services["lab"]["url"] == "https://lab-b"
+    assert bound.devices["camera-config"]["device"] == "/other/card"
+    assert host.paths == {"sounds": "/snd"}  # the host file is not changed
+    record = bound.to_record(NOW)
+    assert record.host["overrides"] == {
+        "paths.sounds": "cli:--host-set",
+        "services.lab.url": "cli:--host-set",
+    }
+    assert record.paths["sounds"] == "/other"
+    assert (
+        "overrides"
+        not in bind(run, host, simulate=True, claims=CLAIMS).to_record(NOW).host
+    )
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ("services.lab.token=abc", "secrets are never given on the command line"),
+        ("services.lab.api_key=abc", "secrets are never given on the command line"),
+        ("paths.sounds", "expected KEY=VALUE"),
+        ("settings.x=1", "only paths.<name> and services.<service>.<key>"),
+        ("paths.sounds=", "empty value"),
+        ("services.oe.url=x", "the machine declares no service 'oe'"),
+    ],
+)
+def test_host_set_refuses(run: Any, item: str, message: str) -> None:
+    with pytest.raises(BindError, match=re.escape(message)):
+        bind(run, _host(), simulate=True, claims=CLAIMS, host_set=[item])
+
+
+def test_host_set_does_not_replace_a_host_secret(run: Any) -> None:
+    host = _host(services={"lab": {"auth": {"secret": "lab_token"}}})
+    with pytest.raises(BindError, match="the host file names a secret there"):
+        bind(run, host, simulate=True, claims=CLAIMS, host_set=["services.lab.auth=x"])
+
+
+def test_parse_host_set() -> None:
+    assert parse_host_set(["paths.data=/d", "paths.data=/d"]) == {"paths.data": "/d"}
+    with pytest.raises(HostSetError, match="given twice"):
+        parse_host_set(["paths.data=/a", "paths.data=/b"])
+    assert parse_host_set(["services.lab.url=https://x?a=b"]) == {
+        "services.lab.url": "https://x?a=b"
+    }

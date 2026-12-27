@@ -141,7 +141,7 @@ def reset_cameras(
 ) -> int:
     """Reset every camera group of ``setup`` and print one line per camera.
 
-    ``v3`` holds ``config_v3``, ``v3_migrate`` and ``v3_files`` to take the
+    ``v3`` holds ``config_v3``, ``v3_migrate``, ``v3_files`` and ``host_set`` to take the
     groups from a schema 3 tree (every camera the setup uses) instead of the
     v2 config dir.
 
@@ -170,6 +170,8 @@ def reset_cameras(
                 raise _ConfigError("-cd not taken with --v3: the config is the tree")
             groups = _v3_groups(setup, v3)
         else:
+            if v3 and v3.get("host_set"):
+                raise _ConfigError("--host-set is taken with --v3 only")
             cfg = resolve_config_dir(cli_override=config_dir)
             if not cfg or not Path(cfg).is_dir():
                 raise _ConfigError(
@@ -239,8 +241,14 @@ def run_cameras_reset(
     config_v3: str | None = None,
     v3_migrate: str | None = None,
     v3_files: list[str] | None = None,
+    host_set: list[str] | None = None,
     **_: Any,
 ) -> None:
     """Handler for ``msw cameras reset``."""
-    v3 = {"config_v3": config_v3, "v3_migrate": v3_migrate, "v3_files": v3_files}
+    v3 = {
+        "config_v3": config_v3,
+        "v3_migrate": v3_migrate,
+        "v3_files": v3_files,
+        "host_set": host_set or [],
+    }
     sys.exit(reset_cameras(setup, config_dir=config_dir, as_json=as_json, v3=v3))
