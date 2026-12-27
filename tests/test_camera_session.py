@@ -933,3 +933,31 @@ def test_cameras_stop_before_the_post_task_hooks(monkeypatch):
     tp._end_status = lambda *a: "complete"
     tp.__exit__(None, None, None)
     assert order == ["cameras:completed", "hooks", "exit"]
+
+
+def test_an_interrupted_stop_still_stops_the_other_sessions(monkeypatch):
+    from murineshiftwork.hardware.camera import session as cam_session
+
+    stopped: list[str] = []
+
+    class _Session:
+        def __init__(self, name, exc=None):
+            self.name, self.exc = name, exc
+
+        def stop(self, reason):
+            stopped.append(self.name)
+            if self.exc is not None:
+                raise self.exc
+
+    monkeypatch.setattr(
+        cam_session,
+        "_RUN_SESSIONS",
+        [
+            _Session("a", KeyboardInterrupt()),
+            _Session("b", RuntimeError()),
+            _Session("c"),
+        ],
+    )
+    with pytest.raises(KeyboardInterrupt):
+        cam_session.stop_run_sessions("aborted")
+    assert stopped == ["a", "b", "c"]

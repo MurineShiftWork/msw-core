@@ -118,15 +118,19 @@ def _attribute_hook_changes(
 
 
 def run_post_hooks(hooks: list[TaskHook], ctx: HookContext) -> None:
-    """Run post-session hooks in order.
+    """Run post-session hooks in order; every hook runs, whatever the others did.
 
     Non-fatal failures log WARNING and are skipped.
-    Fatal failures raise SessionAbortError after all remaining hooks have run.
+    Fatal failures raise SessionAbortError after all remaining hooks have run; a
+    hook raising SessionAbortError itself ends the hooks at once.
+    An interrupt (Ctrl+C) during a hook is raised again after the remaining hooks,
+    so one slow hook cut short does not skip the end push of another.
     """
     if not hooks:
         return
     logging.info("Post-hooks: %d to run", len(hooks))
     first_fatal: SessionAbortError | None = None
+    interrupt: BaseException | None = None
     for hook in hooks:
         name = type(hook).__name__
         logging.info("Post-hook: %s", name)
@@ -150,5 +154,10 @@ def run_post_hooks(hooks: list[TaskHook], ctx: HookContext) -> None:
                     f"Post-hook {name} raised (skipped): {exc}",
                     exc_info=True,
                 )
+        except BaseException as exc:  # an interrupt: the other hooks still run
+            logging.warning("Post-hook %s interrupted: %r", name, exc)
+            interrupt = interrupt or exc
+    if interrupt is not None:
+        raise interrupt
     if first_fatal is not None:
         raise first_fatal

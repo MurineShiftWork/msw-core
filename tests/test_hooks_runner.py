@@ -346,3 +346,15 @@ def test_pre_then_post_ordering_with_one_instance():
     run_pre_hooks([hook], ctx)
     run_post_hooks([hook], ctx)
     assert log == ["a.pre", "a.post"]
+
+
+def test_an_interrupted_post_hook_does_not_skip_the_others():
+    log: list[str] = []
+
+    class Interrupted(TaskHook):
+        def post_run(self, ctx):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_post_hooks([Interrupted(), Recorder("b", log)], make_ctx())
+    assert log == ["b.post"]

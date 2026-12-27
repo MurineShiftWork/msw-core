@@ -859,13 +859,20 @@ def stop_run_sessions(reason: str) -> None:
     ``TaskProcess`` calls it as the session ends, before the post-task hooks, so a
     hook that reads the session folder (the labwatch push) finds the camera record
     with the stop's outcome. A task's own ``stop`` afterwards does nothing. A
-    session whose stop raises is logged and the others are still stopped.
+    session whose stop raises is logged and the others are still stopped; an
+    interrupt during one stop is raised again once every session was stopped.
     """
+    interrupt: BaseException | None = None
     for session in list(_RUN_SESSIONS):
         try:
             session.stop(reason)
         except Exception:  # noqa: BLE001 - the session end goes on
             log.warning("camera session stop failed", exc_info=True)
+        except BaseException as exc:  # an interrupt: stop the others first
+            log.warning("camera session stop interrupted", exc_info=True)
+            interrupt = interrupt or exc
+    if interrupt is not None:
+        raise interrupt
 
 
 def run_recorded_cameras() -> list[str]:
