@@ -53,7 +53,6 @@ def _session(setup: str, task: str, config_dir: str):
     (every group without a task)."""
     from murineshiftwork.cli.evaluate import (
         _resolve_camera_groups,
-        _resolve_record_cameras,
     )
     from murineshiftwork.hardware.camera.session import CameraSession
     from murineshiftwork.logic.config import load_setup_config
@@ -71,15 +70,31 @@ def _session(setup: str, task: str, config_dir: str):
     _resolve_camera_groups(args, setup_config)
     if not task:
         return CameraSession(args["camera_groups"])
-    patched = _task_settings(task, config_dir, setup_config)
+    return _task_session(args, _task_settings(task, config_dir, setup_config))
+
+
+def _task_session(args: dict[str, Any], patched: dict[str, Any]):
+    """The groups a run with these task settings starts.
+
+    Without a ``record_video`` setting the task's code decides (video tasks pass
+    ``record_video=True`` themselves), so every video group is checked; a
+    preflight checking a camera the run leaves off is harmless, one missing a
+    camera it starts is not. ``record_cameras`` still narrows them.
+    """
+    from murineshiftwork.cli.evaluate import _resolve_record_cameras
+    from murineshiftwork.hardware.camera.session import CameraSession
+
     args["settings.task.patched"] = patched
     _resolve_record_cameras(args, patched)
-    groups = args["camera_groups"]
-    if patched.get("record_video") and not any(
-        g.record == "with_video" for g in groups
+    record_video = patched.get("record_video")
+    session_video = True if record_video is None else bool(record_video)
+    if record_video and not any(
+        g.record == "with_video" for g in args["camera_groups"]
     ):
         raise _ConfigError("record_video is on but the setup has no video cameras")
-    return CameraSession.from_run(args)
+    session = CameraSession.from_run(args, record_video=session_video)
+    session.video_source = "task" if record_video is None else "settings"
+    return session
 
 
 def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
@@ -90,7 +105,6 @@ def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
 
     from murineshiftwork.cli.evaluate import (
         _resolve_camera_groups,
-        _resolve_record_cameras,
     )
     from murineshiftwork.hardware.camera.session import CameraSession
     from murineshiftwork.logic.config.models import SetupConfig
@@ -115,14 +129,7 @@ def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
         return CameraSession(args["camera_groups"])
     prepared = config.prepare(setup, subject or "_test_subject", task, simulate=True)
     _resolve_camera_groups(args, prepared.setup)
-    patched = dict(prepared.settings)
-    args["settings.task.patched"] = patched
-    _resolve_record_cameras(args, patched)
-    if patched.get("record_video") and not any(
-        g.record == "with_video" for g in args["camera_groups"]
-    ):
-        raise _ConfigError("record_video is on but the setup has no video cameras")
-    return CameraSession.from_run(args)
+    return _task_session(args, dict(prepared.settings))
 
 
 def _report(session) -> list[dict[str, Any]]:
@@ -252,12 +259,20 @@ def check_cameras(
     units = [u for g in groups for u in g["units"]]
     ready = sum(u["ok"] for u in units)
     out.update(ok=ready == len(units), groups=groups)
+    if task:
+        # "task": no record_video setting; the task's code decides (all video groups checked)
+        out["record_video_from"] = getattr(session, "video_source", "settings")
     if as_json:
         print(json.dumps(out, indent=2, default=str))
     elif not groups:
         print(f"no camera group starts for setup {setup!r}" + _for_task(task))
     else:
         _print_table(groups)
+        if out.get("record_video_from") == "task":
+            print(
+                "record_video is not set in the config: the task decides, so "
+                "every video group is checked"
+            )
         print(
             f"{ready}/{len(units)} camera(s) ready in {len(groups)} group(s)"
             + _for_task(task)

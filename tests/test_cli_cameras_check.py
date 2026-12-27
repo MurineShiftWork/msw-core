@@ -243,7 +243,10 @@ def test_backends_closed_after_an_interrupt(config_dir):
         ({"record_video": False}, ["pupil"]),
         ({"record_video": True}, ["behaviour", "pupil"]),
         ({"record_video": True, "record_cameras": ["top"]}, ["behaviour", "pupil"]),
+        ({}, ["behaviour", "pupil"]),
+        ({"record_cameras": ["top"]}, ["behaviour", "pupil"]),
     ],
+    ids=["off", "on", "on-narrowed", "task-decides", "task-decides-narrowed"],
 )
 def test_task_decides_the_groups(
     config_dir, tmp_path, monkeypatch, capsys, settings, groups
@@ -253,6 +256,8 @@ def test_task_decides_the_groups(
     assert code == 0
     data = json.loads(capsys.readouterr().out)
     assert data["task"] == "t"
+    from_ = "settings" if "record_video" in settings else "task"
+    assert data["record_video_from"] == from_
     assert [g["name"] for g in data["groups"]] == groups
     if "record_cameras" in settings:
         assert [u["name"] for u in data["groups"][0]["units"]] == ["top"]
@@ -393,3 +398,24 @@ def test_the_cli_takes_the_v3_options():
         ]
     )
     assert (args["subject"], args["config_v3"], args["v3_migrate"]) == ("m1", "t", "m")
+
+
+def test_v3_task_without_record_video_checks_the_video_groups(
+    v3_tree, monkeypatch, capsys
+):
+    """Video tasks pass record_video=True in their code, not their settings."""
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic import run_v3
+
+    real = run_v3.V3Config.prepare
+
+    def prepare(self, *a, **kw):
+        out = real(self, *a, **kw)
+        return SimpleNamespace(setup=out.setup, settings={})
+
+    monkeypatch.setattr(run_v3.V3Config, "prepare", prepare)
+    assert check_cameras("rig", task="t", v3=V3) == 0
+    out = capsys.readouterr().out
+    assert "3/3 camera(s) ready in 2 group(s)" in out
+    assert "the task decides" in out
