@@ -27,6 +27,9 @@ class HookContext:
     """Schema 3: each hook's own settings, by the hook class's dotted path."""
     hook_settings: dict = field(default_factory=dict)
     """The running hook's own settings; set before each hook is called."""
+    simulate: bool = False
+    """The run is simulated (``--simulate``): no real device was used. Hooks still
+    run; one that reports the session elsewhere marks it as simulated."""
 
     def enter(self, hook: Any) -> None:
         """Make ``hook_settings`` the settings of ``hook``."""

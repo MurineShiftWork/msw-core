@@ -582,6 +582,7 @@ class TaskProcess:
                 if _v3 is not None
                 else {}
             ),
+            simulate=bool(getattr(self, "simulate", False)),
         )
         self._pre_hooks, self._post_hooks = collect_hooks(_setup_config, _task_settings)
 
@@ -974,6 +975,9 @@ class TaskProcess:
                 )
                 or "",
                 "host_session_name": self.session_paths.get("host_session_name", ""),
+                # a simulated run used no real device; whoever reads the session
+                # (a push, an analysis) can tell it from a real one
+                "simulate": bool(getattr(self, "simulate", False)),
             },
         }
         # Every session records its resolved task settings; a task may overwrite the

@@ -686,10 +686,14 @@ def _resolve_host_session(args_dict: dict) -> None:
     Reads ``--host TYPE[:URL]`` from args_dict.  URL is optional: if omitted,
     the backend-specific address is read from setup YAML or machine config.
 
-    No-op when ``--host`` is absent.  Does not overwrite ``--link-to`` if already set.
+    No-op when ``--host`` is absent or the run is simulated.  Does not overwrite ``--link-to`` if already set.
     """
     host_flag = args_dict.get("host_flag", "")
     if not host_flag:
+        return
+    if args_dict.get("simulate"):
+        # a simulated run must not touch a real acquisition or file itself in its record
+        logging.info("simulate: host session %r not attached", host_flag)
         return
 
     session_type, url_override = _parse_host_flag(host_flag)
