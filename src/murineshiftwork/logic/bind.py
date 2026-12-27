@@ -32,6 +32,7 @@ The result is a :class:`BoundRun`; :meth:`BoundRun.record` is ``bound.json``.
 
 from __future__ import annotations
 
+import difflib
 import socket
 import sys
 from collections.abc import Callable, Mapping
@@ -379,9 +380,11 @@ def _merge_services(
     out = {name: dict(block or {}) for name, block in machine.items()}
     for name, endpoints in sorted(host.items()):
         if name not in out:
+            close = difflib.get_close_matches(name, list(out), n=1, cutoff=0.75)
+            hint = f"; did you mean {close[0]!r}?" if close else ""
             warnings.append(
                 f"host file services.{name}: not used, the machine declares no such "
-                f"service (declared: {sorted(out) or 'none'})"
+                f"service (declared: {sorted(out) or 'none'}){hint}"
             )
             continue
         for key, value in (endpoints or {}).items():

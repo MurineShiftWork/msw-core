@@ -959,7 +959,9 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     args_dict["config_dir"] = str(config.root)
     # -o wins, as on v2; then the host file; then the v2 chain, named in a warning
     if args_dict.get("out_path"):
-        prepared.data_dir, prepared.data_from = args_dict["out_path"], "-o"
+        # absolute, as the record must name the folder whatever the working dir
+        prepared.data_dir = str(Path(args_dict["out_path"]).expanduser().resolve())
+        prepared.data_from = "-o"
     elif prepared.bound.paths.get("data"):
         prepared.data_dir, prepared.data_from = prepared.bound.paths["data"], "host"
     else:
