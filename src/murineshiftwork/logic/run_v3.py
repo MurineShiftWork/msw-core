@@ -172,6 +172,46 @@ class V3Config:
         setup_config = _v2_setup(setup, bound, view, hooks)
         return PreparedRun(request, run, bound, settings, setup_config, hooks)
 
+    def setup_camera_groups(self, setup: str, *, host: Any = None) -> list[Any]:
+        """The v2 camera groups of every camera ``setup`` uses, whatever the task.
+
+        Resolves a check run of the setup (machine and setup levels only, so no
+        task, subject or ``by_task`` choice of cameras) and binds it without ports:
+        ``msw cameras reset`` needs each group's backend and units, not a session.
+
+        Raises:
+            RunV3Error: the setup is not in the tree.
+            ConfigError: the tree refuses the setup.
+            BindError: this host cannot bind it (another machine's setup).
+        """
+        from murineshiftwork.config import RunRequest, resolve
+        from murineshiftwork.config.frozen import thaw
+
+        from murineshiftwork.logic.bind import bind
+        from murineshiftwork.logic.migrate.view import RunView, v2_camera_groups
+
+        if not (self.root / "setups" / f"{setup}.yaml").is_file():
+            raise RunV3Error(f"no setup {setup!r} in {self.root / 'setups'}")
+        run = resolve(
+            self.bridge.document,
+            RunRequest.check_run(setup),
+            load_reference=self.bridge.load_reference,
+            claims=self.bridge.claims,
+        ).run
+        bound = bind(run, host, simulate=True)
+        view = RunView(
+            task="",
+            settings=bound.settings,
+            requires=tuple(run.requires),
+            uses=thaw(run.uses),
+            devices=bound.devices,
+            boxes=bound.boxes,
+            host_paths={"config": str(self.root), **bound.paths},
+            package={},
+            procedure=None,
+        )
+        return v2_camera_groups(view)
+
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""
         pkg = self.bridge.packages[task]

@@ -986,6 +986,7 @@ def make_subparser_cameras(sub_parsers):
         "--json", action="store_true", dest="as_json", help="Print results as JSON"
     )
     pr.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    _add_v3_args(pr)
     pr.set_defaults(func=run_cameras_reset)
 
 

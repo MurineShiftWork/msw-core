@@ -278,3 +278,73 @@ def test_group_reports_cover_every_outcome(monkeypatch):
     reports = camera_reset.reset_camera_group_reports(groups, backend_loader=load)
     assert {r.status for r in reports} == {"skipped"}
     assert camera_reset.reset_camera_groups(groups, backend_loader=load) == {}
+
+
+# --- schema 3 ---
+
+
+@pytest.fixture
+def v3_tree(tmp_path, monkeypatch):
+    """A stand-in V3Config whose setup has the same two groups, with the RCE
+    config relative to the tree."""
+    from murineshiftwork.logic import run_v3
+    from murineshiftwork.logic.config.models import CameraGroup
+
+    (tmp_path / "ensemble.yaml").write_text("agents: []\n")
+    asked: list[str] = []
+
+    class FakeV3:
+        def __init__(self, root, migrate, extra_files=()):
+            self.root = tmp_path
+            asked.append(f"migrate:{migrate}")
+
+        def setup_camera_groups(self, setup):
+            asked.append(setup)
+            if setup != "rig":
+                raise run_v3.RunV3Error(f"no setup {setup!r}")
+            return [
+                CameraGroup(
+                    name="behaviour", backend="flir_bonsai", units=[{"name": "top"}]
+                ),
+                CameraGroup(
+                    name="pupil",
+                    backend="rce",
+                    units=[{"name": "eye"}],
+                    settings={"config": "ensemble.yaml"},
+                ),
+            ]
+
+    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
+    monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)
+    return asked
+
+
+V3 = {"config_v3": "tree", "v3_migrate": "tree/migrate/v3", "v3_files": []}
+
+
+def test_v3_resets_every_camera_of_the_setup(v3_tree, capsys):
+    assert reset_cameras("rig", v3=V3) == 0
+    assert v3_tree == ["migrate:tree/migrate/v3", "rig"]
+    assert "1/1 camera(s) reset; no reset: behaviour" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("setup", "v3", "kw", "message"),
+    [
+        ("rig", {**V3, "v3_migrate": None}, {}, "--v3-migrate is required"),
+        ("rig", V3, {"config_dir": "v2"}, "-cd not taken with --v3"),
+        ("other", V3, {}, "no setup 'other'"),
+    ],
+    ids=["no-migrate", "with-cd", "unknown-setup"],
+)
+def test_v3_config_errors_exit_2(v3_tree, capsys, setup, v3, kw, message):
+    assert reset_cameras(setup, as_json=True, v3=v3, **kw) == 2
+    assert message in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_the_cli_takes_the_v3_options():
+    args = parse_args(
+        ["cameras", "reset", "--setup", "rig", "--v3", "t", "--v3-migrate", "m"]
+    )
+    args = args if isinstance(args, dict) else vars(args)
+    assert (args["config_v3"], args["v3_migrate"]) == ("t", "m")
