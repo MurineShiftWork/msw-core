@@ -13,7 +13,12 @@ import yaml
 pytest.importorskip("murineshiftwork.config.host")
 
 from msw_plugin_api.sections import ClaimSet, SectionClaim  # noqa: E402
-from murineshiftwork.config import RunRequest, load_config, resolve  # noqa: E402
+from murineshiftwork.config import (  # noqa: E402
+    ConfigError,
+    RunRequest,
+    load_config,
+    resolve,
+)
 from murineshiftwork.config.claims import claim_set  # noqa: E402
 from murineshiftwork.config.host import parse_host_file  # noqa: E402
 from pydantic import BaseModel, ConfigDict  # noqa: E402
@@ -350,9 +355,16 @@ def test_env_interpolation_in_the_host_file_is_kept(
 def test_an_endpoint_or_secret_in_the_config_is_refused(
     tmp_path: Path, block: dict
 ) -> None:
-    run = _run(_tree(tmp_path, _machine(services={"lab": block})))
-    with pytest.raises(BindError, match=r"services\.lab\.\w+: an? .* in the config"):
-        bind(run, _host(), simulate=True, claims=CLAIMS)
+    # the config loader refuses it first; bind refuses it for a loader that does not
+    with pytest.raises(
+        (BindError, ConfigError), match=r"services\.lab\.(url|token): .*the config"
+    ):
+        bind(
+            _run(_tree(tmp_path, _machine(services={"lab": block}))),
+            _host(),
+            simulate=True,
+            claims=CLAIMS,
+        )
 
 
 def test_host_set_merges_over_the_host_file_for_one_run(run: Any) -> None:
