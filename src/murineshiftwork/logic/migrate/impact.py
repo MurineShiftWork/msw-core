@@ -83,10 +83,18 @@ def _key(combo: Mapping[str, Any]) -> tuple:
 
 
 class Resolved:
-    """Runs of one tree by combination, resolved once."""
+    """Runs of one tree by combination.
 
-    def __init__(self, tree: Equivalence) -> None:
+    ``keep``: every run is kept for the next call (``msw config edits`` compares
+    the unedited tree with each edit), without its provenance, which a
+    comparison does not read and which is most of a run's memory. Otherwise only
+    the last run is kept: a diff resolves each combination once per tree, and a
+    tree of every baseline combination does not fit in memory.
+    """
+
+    def __init__(self, tree: Equivalence, keep: bool = True) -> None:
         self.tree = tree
+        self.keep = keep
         self._runs: dict[tuple, Any] = {}
 
     def __call__(self, combo: Mapping[str, Any]) -> Any:
@@ -94,8 +102,11 @@ class Resolved:
 
         key = _key(combo)
         if key not in self._runs:
+            if not self.keep:
+                self._runs.clear()
             try:
-                self._runs[key] = self.tree.resolve_combo(combo, RUN_ID)
+                run = self.tree.resolve_combo(combo, RUN_ID)
+                self._runs[key] = run.model_copy(update={"provenance": {}})
             except ConfigError as exc:
                 self._runs[key] = exc
         found = self._runs[key]
@@ -129,8 +140,8 @@ def diff_trees(
     """
     from murineshiftwork.config.introspect import RunDiff, diff_runs
 
-    first = before if isinstance(before, Resolved) else Resolved(before)
-    second = after if isinstance(after, Resolved) else Resolved(after)
+    first = before if isinstance(before, Resolved) else Resolved(before, keep=False)
+    second = after if isinstance(after, Resolved) else Resolved(after, keep=False)
     out = []
     for combo in combos:
         why_before = first.tree.skip_reason(combo)
