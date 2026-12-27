@@ -39,7 +39,7 @@ def run_cli(*args):
     except BpodConnectionError:
         sys.exit(1)
     except Exception as exc:
-        if _is_v3_refusal(args_dict, exc):
+        if _is_refusal(args_dict, exc):
             logging.error("msw run refused: %s", exc)
             sys.exit(1)
         # Log, not re-raise: the root logger writes to the console and the central CLI log, so
@@ -83,10 +83,18 @@ def _refusals() -> tuple[type[BaseException], ...]:
     return (V3ArgsError, ConfigError, BindError, RunV3Error)
 
 
-def _is_v3_refusal(args_dict: dict, exc: BaseException) -> bool:
+def _is_refusal(args_dict: dict, exc: BaseException) -> bool:
+    """A refusal before anything ran: one line, no traceback.
+
+    Besides the schema 3 refusals, a camera failing preflight under the ``raise``
+    policy (any run): nothing has recorded yet, and the per-camera lines say why.
+    """
     from murineshiftwork.cli.evaluate import V3ArgsError
+    from murineshiftwork.hardware.camera.session import CameraStartError
 
     if isinstance(exc, V3ArgsError):
+        return True
+    if isinstance(exc, CameraStartError) and exc.phase == "preflight":
         return True
     v3 = args_dict.get("command") == "run" and args_dict.get("config_v3") is not None
     return v3 and isinstance(exc, _refusals())
