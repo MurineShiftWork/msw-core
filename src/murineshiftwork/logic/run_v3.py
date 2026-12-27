@@ -70,6 +70,8 @@ class PreparedRun:
     data_dir: str = ""
     """Where the session's data goes, and what chose it (``data_from``)."""
     data_from: str = ""
+    config_root: str = ""
+    """The tree the run was resolved from, where its state is applied."""
 
 
 class V3Config:
@@ -170,7 +172,15 @@ class V3Config:
         )
         hooks = _hooks(bound.settings.get("hooks") or {})
         setup_config = _v2_setup(setup, bound, view, hooks)
-        return PreparedRun(request, run, bound, settings, setup_config, hooks)
+        return PreparedRun(
+            request,
+            run,
+            bound,
+            settings,
+            setup_config,
+            hooks,
+            config_root=str(self.root),
+        )
 
     def setup_camera_groups(self, setup: str, *, host: Any = None) -> list[Any]:
         """The v2 camera groups of every camera ``setup`` uses, whatever the task.

@@ -536,6 +536,15 @@ class TaskProcess:
                 self.session_paths["session_folder"],
                 self.session_paths["session_basename"],
             )
+            from murineshiftwork.logic.state_v3 import active_recorder
+
+            # prepared (and active) with the run; from now on it records in the session
+            self._v3_state = active_recorder()
+            if self._v3_state is not None:
+                self._v3_state.attach(
+                    self.session_paths["session_folder"],
+                    self.session_paths["session_basename"],
+                )
         self.persist_settings()
         self._start_relay()
 
@@ -619,6 +628,9 @@ class TaskProcess:
             stop_run_sessions(
                 "completed" if exc_type is None and task_exc is None else "aborted"
             )
+            # a schema 3 run's state changes go to the tree before the post-task
+            # hooks, so a hook pushing the session carries them and their outcome
+            self._finish_v3_state()
             if self._hook_ctx is not None:
                 try:
                     run_post_hooks(self._post_hooks, self._hook_ctx)
@@ -658,6 +670,23 @@ class TaskProcess:
             raise TaskFailedError(
                 f"task {self.task_name!r} failed: {task_exc!r}"
             ) from task_exc
+
+    def _finish_v3_state(self) -> None:
+        recorder = getattr(self, "_v3_state", None)
+        if recorder is None:
+            return
+        try:
+            record = recorder.finish()
+        except Exception:  # noqa: BLE001 - the records keep the updates; report, go on
+            logging.exception(
+                "schema 3 state not applied; the updates stay in the session's "
+                "state.jsonl"
+            )
+            return
+        if record and self.session_paths:
+            update_session_yaml(
+                self.session_paths["session_file_path"], state_apply=record
+            )
 
     def _end_status(self, exc_type, task_exc) -> str:
         """The acquisition's session-manifest status at exit.

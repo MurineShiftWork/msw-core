@@ -871,28 +871,17 @@ class V3ArgsError(ValueError):
 
 
 def check_v3_args(args_dict: dict) -> None:
-    """Refuse what ``--v3`` does not run yet, before anything starts.
+    """Refuse what ``--v3`` does not take, before anything starts.
+
+    Subject state and valve calibrations are written as state updates and applied
+    to the tree at the end of the run (``logic/state_v3.py``), so any subject and
+    the calibration tasks run.
 
     Raises:
-        ValueError: no setup or migrate dir, a non-test subject, or a calibration
-            task.
+        ValueError: no setup or migrate dir, or a v2 option the run does not take.
     """
     if not args_dict.get("setup"):
         raise V3ArgsError("--setup is required with --v3")
-    if not str(args_dict.get("subject", "")).startswith("_test_"):
-        raise V3ArgsError(
-            "--v3 runs test subjects (_test_*) only: subject state is not yet "
-            "written in schema 3, and the v2 state store would write into the tree"
-        )
-    # the name as the run will resolve it (-t takes any unique part of a task name)
-    requested = str(args_dict.get("task") or "")
-    task = (find_task_by_name(task_name=requested) if requested else None) or requested
-    if task.startswith("_calibration"):
-        raise V3ArgsError(
-            f"--v3 does not run calibration tasks yet (-t {requested} is {task}): they "
-            "write the v2 setup file; calibrate with the v2 config until the schema 3 "
-            "calibration writer exists"
-        )
     ignored = [
         flag
         for flag, key, default in _V3_IGNORED_FLAGS
@@ -948,6 +937,10 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         simulate=bool(args_dict.get("simulate")),
         task_settings=args_dict.get("task_settings_overrides") or [],
     )
+    from murineshiftwork.logic.state_v3 import StateRecorder
+
+    # the task may read its state before the session exists: route it from here
+    StateRecorder(prepared).activate()
     for warning in prepared.bound.warnings:
         if not any(
             v.stale and warning.startswith(f"valve {n}:")
