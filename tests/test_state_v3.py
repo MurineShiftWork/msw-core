@@ -237,7 +237,8 @@ def test_state_is_applied_before_the_post_task_hooks(monkeypatch, tmp_path):
     tp._v3_state = Recorder()
     tp.__exit__(None, None, None)
     assert order == ["state", "hooks", "exit"]
-    assert written == {"state_apply": {"applied": ["u"]}}
+    assert written["state_apply"] == {"applied": ["u"]}
+    assert written["outcome"]["status"] == "complete"  # also before the hooks
 
 
 def test_an_update_before_the_session_exists_is_written_on_attach(tmp_path):
