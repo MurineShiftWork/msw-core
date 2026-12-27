@@ -200,3 +200,14 @@ def test_attached_run_keeps_the_host_to_ask_at_the_end(oe_host):
         "type": "openephys",
         "url": "oe-host.example",
     }
+
+
+def test_a_simulated_run_attaches_no_host_session(monkeypatch, caplog):
+    import logging
+
+    _register(monkeypatch, "openephys", _AttachingHostSession)
+    with caplog.at_level(logging.INFO):
+        args = _resolve({"host_flag": "openephys:host-a", "simulate": True})
+    assert "host_session_info" not in args
+    assert "linked_to" not in args
+    assert "not attached" in caplog.text

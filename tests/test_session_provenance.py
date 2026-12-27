@@ -51,3 +51,37 @@ def test_process_block_with_real_probes_is_yaml_safe(tmp_path):
     ]
     assert "msw-core" in process["package_versions"]
     assert process["task_package"] == {}  # "my_task" is not an installed task
+
+
+def test_process_block_marks_a_simulated_run(tmp_path):
+    tp = _bare_task_process(tmp_path)
+    tp.persist_settings()
+    data = yaml.safe_load((tmp_path / "sess.msw.session.yaml").read_text())
+    assert data["process"]["simulate"] is False
+    tp.simulate = True
+    tp.persist_settings()
+    data = yaml.safe_load((tmp_path / "sess.msw.session.yaml").read_text())
+    assert data["process"]["simulate"] is True
+
+
+def test_the_hooks_see_a_simulated_run(tmp_path, monkeypatch):
+    from murineshiftwork.hardware.bpod.sim import SimBpod
+
+    monkeypatch.setattr(
+        "murineshiftwork.logic.machine_config.read_log_config",
+        lambda: {"log_url": ""},
+    )
+    sim = SimBpod()
+    sim.open()
+    for simulate in (True, False):
+        tp = TaskProcess(
+            out_path=str(tmp_path / f"data-{simulate}"),
+            subject="_test_subject",
+            task="demo_task",
+            bpod=sim,
+            simulate=simulate,
+            auto_init=False,
+            auto_start=False,
+        )
+        with tp:
+            assert tp._hook_ctx.simulate is simulate
