@@ -262,8 +262,11 @@ def _add_meta_args(parser):
 
 def _add_v3_args(p):  # type: ignore[no-untyped-def]
     g = p.add_argument_group(
-        "schema 3 config (field test)",
-        "Run from a schema 3 tree instead of the v2 config dir; test subjects only.",
+        "schema 3 config",
+        "Run from a schema 3 tree instead of the v2 config dir. Host facts (paths, "
+        "service endpoints, secrets) come from the host file (MSW_MACHINE_CONFIG, "
+        "else ~/.msw-machine.yaml); --host-set changes paths and endpoints for one "
+        "run without editing it.",
     )
     g.add_argument(
         "--v3",
@@ -286,6 +289,18 @@ def _add_v3_args(p):  # type: ignore[no-untyped-def]
         dest="v3_files",
         metavar="FILE",
         help="Extra schema 3 file merged after the tree (repeatable), e.g. rig-local",
+    )
+    g.add_argument(
+        "--host-set",
+        action="append",
+        default=[],
+        dest="host_set",
+        metavar="KEY=VALUE",
+        help="Host value for this run only, merged over the host file (repeatable): "
+        "paths.<name>=VALUE or services.<service>.<key>=VALUE, e.g. "
+        "paths.data=/mnt/scratch, services.labwatch.url=URL. Values are strings. "
+        "Secrets (token ...) are never taken here: name them in the host file. "
+        "bound.json records each key with origin cli:--host-set",
     )
 
 
@@ -437,6 +452,9 @@ def make_subparser_run(sub_parsers):
     msw run -t task_name -s subject_name
     msw run -t task_name -s subject_name -b /dev/ttyACM0 --setup setup-1
     msw run -t task_name -s subject_name --simulate   (no hardware required)
+    msw run --v3 ROOT --setup setup-x -t task_name -s subject_name \\
+        --host-set paths.data=/mnt/scratch --host-set services.labwatch.url=URL
+        (schema 3 tree; host values for this run only, the host file unchanged)
 
 Exit codes: 0 completed, 1 failed, 3 completed degraded (video asked for under
 camera_failure=continue, no camera recorded), 4 completed with partial camera loss

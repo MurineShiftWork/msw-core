@@ -65,6 +65,7 @@ def _check_v3_options(args_dict: dict) -> None:
             for option, key in (
                 ("--v3-migrate", "v3_migrate"),
                 ("--v3-file", "v3_files"),
+                ("--host-set", "host_set"),
             )
             if args_dict.get(key)
         ]

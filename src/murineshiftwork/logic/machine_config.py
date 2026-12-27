@@ -158,7 +158,15 @@ def read_log_config() -> dict:
     Reads new-style prefixed keys first, falls back to legacy names:
       logagent_api_url   (legacy: log_url)
       logagent_api_token (legacy: log_bearer_token)
+
+    Empty during a schema 3 run in this process: its host facts come from the bound
+    run, never from this file.
     """
+    from murineshiftwork.logic.state_v3 import active_recorder
+
+    if active_recorder() is not None:
+        # a schema 3 run relays to its bound service only (trial_relay.relay_target)
+        return {"log_url": "", "log_bearer_token": ""}
     mc = _load_machine_config()
     return {
         "log_url": mc.get("logagent_api_url") or mc.get("log_url", ""),

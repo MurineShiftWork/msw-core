@@ -173,10 +173,12 @@ class V3Config:
         simulate: bool = False,
         now: datetime | None = None,
         task_settings: Sequence[str] = (),
+        host_set: Sequence[str] = (),
     ) -> PreparedRun:
         """Resolve, bind and translate one run.
 
-        ``task_settings`` are ``-ts`` strings (:func:`run_overrides`).
+        ``task_settings`` are ``-ts`` strings (:func:`run_overrides`); ``host_set``
+        are ``--host-set`` strings, merged over the host file for this run.
 
         Raises:
             RunV3Error: the combination is not in the tree, or a hook is unknown.
@@ -202,7 +204,7 @@ class V3Config:
         overrides = run_overrides(self.bridge.table, task, task_settings)
         request = self.bridge.request(combo, overrides=overrides, files=self.files)
         run = self.bridge.resolve_combo(combo, request=request)
-        bound = bind(run, host, simulate=simulate, now=now)
+        bound = bind(run, host, simulate=simulate, now=now, host_set=host_set)
         pkg = self.bridge.packages[task]
         host_paths = {"config": str(self.root), **bound.paths}
         view = RunView(
@@ -232,7 +234,9 @@ class V3Config:
             migrate=dict(self.migrate),
         )
 
-    def setup_camera_groups(self, setup: str, *, host: Any = None) -> list[Any]:
+    def setup_camera_groups(
+        self, setup: str, *, host: Any = None, host_set: Sequence[str] = ()
+    ) -> list[Any]:
         """The v2 camera groups of every camera ``setup`` uses, whatever the task.
 
         Resolves a check run of the setup (machine and setup levels only, so no
@@ -258,7 +262,7 @@ class V3Config:
             load_reference=self.bridge.load_reference,
             claims=self.bridge.claims,
         ).run
-        bound = bind(run, host, simulate=True)
+        bound = bind(run, host, simulate=True, host_set=host_set)
         view = RunView(
             task="",
             settings=bound.settings,
