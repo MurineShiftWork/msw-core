@@ -21,6 +21,29 @@ For each record, read one at a time:
    matches its setup, task and key (or, for a refusal, the error); any other is
    *unexpected*.
 
+An entry of ``expected_differences`` names what it explains:
+
+- ``keys`` (the v2 keys) or ``refusal`` (the error class) with an optional
+  ``message`` (a substring of the error);
+- ``kinds``, ``setups`` and ``tasks`` limit it to those kinds of difference, setups and
+  tasks (absent or ``all``: any; ``{except: [...]}``: all but those);
+- ``rewrite`` pins the values: the rules turn the v2 value into schema 3 terms, and
+  the entry explains a ``changed`` key only when the rewritten v2 value then equals
+  the schema 3 value. Without ``rewrite`` an entry accepts any value of its keys, so
+  an entry whose keys carry more than the intended change (a camera group holds
+  every unit's hardware id) should rewrite.
+
+A rewrite rule applies to every string in the v2 value (in mappings and lists):
+
+- ``{from: A, to: B}`` replaces a string equal to ``A``;
+- ``{prefix: A, to: B}`` replaces a leading ``A`` (paths moved below another root);
+- ``field: F`` limits the rule to strings held under a mapping key ``F``.
+
+A normaliser was chosen over ``v2``/``v3`` value patterns: the entry states the one
+change it explains, and every other part of the value is still compared, without
+copying it into the map. (The entries' ``v2``/``v3`` keys stay free text for the
+reader.)
+
 A record is ``equal`` with no differences, ``expected`` when all its differences are
 expected, else ``unexpected``. Dropped keys are not compared: dropping them is the
 alias table's decision.
@@ -271,6 +294,8 @@ class Equivalence:
         self.excluded_setups = set(excluded.get("setups") or [])
         self.excluded_subjects = set(excluded.get("subjects") or [])
         self.expected = list(map_data.get("expected_differences") or [])
+        for entry in self.expected:
+            check_rewrite(entry)
         self.host_paths: dict[str, dict[str, str]] = {}
         for path in sorted((self.root / "host").glob("*.yaml")):
             doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
@@ -554,6 +579,11 @@ class Equivalence:
                 base = diff.key.split("[", 1)[0]
                 if diff.key not in keys and base not in keys:
                     continue
+                if "rewrite" in entry and not (
+                    diff.kind == "changed"
+                    and same(rewrite(diff.v2, entry["rewrite"]), diff.v3)
+                ):
+                    continue
             if entry.get("kinds") and diff.kind not in entry["kinds"]:
                 continue
             if not _selected(entry.get("setups"), combo["setup"]):
@@ -612,6 +642,57 @@ class Equivalence:
         group["setups"][combo["setup"]] += 1
         if len(group["samples"]) < SAMPLES_PER_GROUP:
             group["samples"].append({**combo, "v2": diff.v2, "v3": diff.v3})
+
+
+REWRITE_KEYS = frozenset({"from", "prefix", "to", "field"})
+
+
+def check_rewrite(entry: Mapping) -> None:
+    """Refuse an ``expected_differences`` entry's malformed ``rewrite`` rules.
+
+    Raises:
+        ValueError: a rule is not a mapping, has unknown keys, or has not exactly
+            one of ``from`` and ``prefix`` and a string ``to``.
+    """
+    rules = entry.get("rewrite")
+    if rules is None:
+        return
+    where = f"expected_differences {entry.get('id')!r}: rewrite"
+    if not isinstance(rules, list) or not rules:
+        raise ValueError(f"{where}: a non-empty list of rules")
+    for rule in rules:
+        if not isinstance(rule, Mapping):
+            raise ValueError(f"{where}: rule {rule!r} is not a mapping")
+        unknown = set(rule) - REWRITE_KEYS
+        if unknown:
+            raise ValueError(f"{where}: unknown keys {sorted(unknown)} in {rule!r}")
+        if ("from" in rule) == ("prefix" in rule) or not isinstance(
+            rule.get("to"), str
+        ):
+            raise ValueError(
+                f"{where}: {rule!r} needs one of from/prefix and a string to"
+            )
+
+
+def rewrite(value: Any, rules: Sequence[Mapping], field: str | None = None) -> Any:
+    """``value`` with every string the rules match rewritten (see the module doc).
+
+    ``field`` is the mapping key the value is held under, if any.
+    """
+    if isinstance(value, Mapping):
+        return {k: rewrite(v, rules, str(k)) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [rewrite(v, rules, field) for v in value]
+    if not isinstance(value, str):
+        return value
+    for rule in rules:
+        if "field" in rule and rule["field"] != field:
+            continue
+        if "from" in rule and value == rule["from"]:
+            return rule["to"]
+        if "prefix" in rule and value.startswith(rule["prefix"]):
+            return rule["to"] + value[len(rule["prefix"]) :]
+    return value
 
 
 def _selected(spec: Any, value: str) -> bool:
