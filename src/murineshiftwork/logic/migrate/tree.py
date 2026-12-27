@@ -11,8 +11,9 @@ Where each v2 file lands:
   copied from the v2 file the map names) and ``setups/<s>.yaml`` (machine, ``uses``,
   settings). A setup's ``task_overrides.<t>`` become setup settings key by key through
   the alias table: task keys under ``tasks.<t>``, shared keys (barcode, cameras, sound)
-  plain, so they now apply to every task on the setup. Values the map's
-  ``setups.<s>.settings`` gives win.
+  under ``by_task.<t>``, so each still reaches only the task v2 gave it to. Values the
+  map's ``setups.<s>.settings`` gives win, and a shared key the map sets there is not
+  written per task (the map made it the setup's, for every task).
 - **Task overlays** become ``tasks/<t>.yaml`` (settings and modes), plus the map's role
   maps. Tasks that become procedures go to ``procedures/<p>.yaml`` from the map.
 - **Subjects** become ``subjects/<s>.yaml`` (identity with the subject id read from
@@ -24,8 +25,8 @@ Where each v2 file lands:
 Refusals, each naming the file and key:
 
 - a v2 key the alias table does not cover;
-- a shared key that two tasks of one setup or subject set to different values, unless
-  the map's setup settings decide it;
+- a shared key that two tasks of one subject set to different values (a subject has
+  no ``by_task``);
 - a setup value that a site task file also sets to another value: v2 applied the setup
   above the task file, v3 applies the task level above the setup;
 - a site task barcode the map lists under ``barcode_relocations`` without a
@@ -57,6 +58,8 @@ from murineshiftwork.logic.calibration.stored_fit import fit_record
 from murineshiftwork.logic.migrate.aliases import Alias, AliasTable
 
 SCHEMA_VERSION = 3
+SCOPABLE = ("barcode", "cameras", "sound")
+"""Shared keys a setup can set for one task (``by_task.<t>``)."""
 CAMERAS = "cameras"
 _CONFIG_VAR = "${paths.config}/"
 _ID_PREFIX = {
@@ -540,13 +543,19 @@ class Migrator:
     # ---------------------------------------------------------------- settings
 
     def convert_entity_overrides(
-        self, where: str, overrides: Mapping | None, decided: Mapping | None = None
+        self,
+        where: str,
+        overrides: Mapping | None,
+        decided: Mapping | None = None,
+        scope_by_task: bool = False,
     ) -> dict[str, Any]:
         """Per-task v2 overrides of one setup or subject as one settings block.
 
-        Task keys go under ``tasks.<t>``; shared keys apply to every task, so two
-        tasks setting one shared key differently is a conflict, unless ``decided``
-        (the map's settings for the entity) holds that key.
+        Task keys go under ``tasks.<t>``. With ``scope_by_task`` (a setup), scopable shared
+        keys go under ``by_task.<t>``, the v2 meaning; a key ``decided`` (the map's
+        settings for the entity) holds is left to the map. Otherwise shared keys
+        apply to every task, so two tasks setting one differently is a conflict,
+        unless ``decided`` holds that key.
         """
         settings: dict[str, Any] = {}
         shared: dict[str, dict[str, Any]] = {}
@@ -583,7 +592,19 @@ class Migrator:
             for leaf, value in leaves(
                 {k: v for k, v in conv.settings.items() if k != "tasks"}
             ):
-                shared.setdefault(".".join(leaf), {})[task] = value
+                path = ".".join(leaf)
+                if scope_by_task and leaf[0] in SCOPABLE:
+                    if any(
+                        path == d or path.startswith(d + ".") for d in decided_paths
+                    ):
+                        self.note(
+                            f"{where}.task_overrides.{task}: {path} = {value!r} not "
+                            "written for the task: the map sets it for the setup"
+                        )
+                    else:
+                        set_path(settings, ["by_task", task, *leaf], value)
+                    continue
+                shared.setdefault(path, {})[task] = value
         for path, by_task in sorted(shared.items()):
             values = list(by_task.values())
             if any(v != values[0] for v in values[1:]):
@@ -634,7 +655,7 @@ class Migrator:
         self._check_setup_calibrations(where, v2, uses, machine_name)
         decided = spec.get("settings") or {}
         settings = self.convert_entity_overrides(
-            where, v2.get("task_overrides"), decided
+            where, v2.get("task_overrides"), decided, scope_by_task=True
         )
         if v2.get("camera_failure"):
             set_path(settings, ["cameras", "failure"], v2["camera_failure"])
@@ -998,10 +1019,14 @@ class Migrator:
 
 
 def _scope(settings: Mapping, task: str) -> dict:
-    out = {k: v for k, v in settings.items() if k != "tasks"}
+    """The settings a run of ``task`` takes from one level, ``by_task`` applied."""
+    out = {k: v for k, v in settings.items() if k not in ("tasks", "by_task")}
     block = (settings.get("tasks") or {}).get(task)
     if block:
         out["tasks"] = {task: block}
+    scoped = (settings.get("by_task") or {}).get(task)
+    if scoped:
+        out = deep_merge(out, copy.deepcopy(scoped))
     return out
 
 

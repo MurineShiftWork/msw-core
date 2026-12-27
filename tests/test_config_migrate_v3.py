@@ -173,8 +173,12 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
 
     setup = doc.setups["setup-a"]
     assert setup.machine == "rig-a"
-    # shared keys from per-task overrides become one setup value, in seconds
-    assert setup.settings["barcode"] == {"bit_duration_s": pytest.approx(0.1)}
+    # shared keys from per-task overrides stay with their tasks, in seconds
+    assert "barcode" not in setup.settings
+    assert {t: b["barcode"] for t, b in setup.settings["by_task"].items()} == {
+        "task-a": {"bit_duration_s": pytest.approx(0.1)},
+        "task-b": {"bit_duration_s": pytest.approx(0.1)},
+    }
     assert setup.settings["tasks"] == {"task-a": {"window": 3}}
     assert "setup-x" not in doc.setups
 
@@ -199,16 +203,39 @@ def test_ids_are_stable_across_runs(v2: Path) -> None:
     assert machine["id"] == tree.entity_id("machine", "rig-a")
 
 
-def test_conflicting_shared_key_per_task_is_refused(v2: Path) -> None:
+def test_a_setups_shared_keys_stay_with_their_task(v2: Path) -> None:
     setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
     setup["task_overrides"]["task-b"]["barcode_bit_duration_ms"] = 35.0
     _write(v2 / "setups" / "setup-a.yaml", setup)
     plan = _plan(v2)
-    assert any("barcode.bit_duration_s differs per task" in r for r in plan.refusals)
+    assert plan.ok, plan.refusals
+    settings = plan.files["setups/setup-a.yaml"]["setups"]["setup-a"]["settings"]
+    assert "barcode" not in settings  # v2 gave it to the tasks, not the setup
+    by_task = settings["by_task"]
+    assert by_task["task-b"]["barcode"]["bit_duration_s"] == 0.035
+    assert by_task["task-a"]["barcode"]["bit_duration_s"] != 0.035
 
     decided = _map()
     decided["setups"]["setup-a"]["settings"] = {"barcode": {"bit_duration_s": 0.1}}
-    assert _plan(v2, decided).ok
+    plan = _plan(v2, decided)
+    assert plan.ok
+    settings = plan.files["setups/setup-a.yaml"]["setups"]["setup-a"]["settings"]
+    assert settings["barcode"] == {"bit_duration_s": 0.1}
+    assert all("barcode" not in b for b in (settings.get("by_task") or {}).values())
+    assert any("the map sets it for the setup" in n for n in plan.notes)
+
+
+def test_a_subjects_conflicting_shared_key_is_refused(v2: Path) -> None:
+    subjects = sorted((v2 / "subjects").glob("*.yaml"))
+    path = subjects[0]
+    subject = yaml.safe_load(path.read_text()) or {}
+    subject["task_overrides"] = {
+        "task-a": {"barcode_bit_duration_ms": 50.0},
+        "task-b": {"barcode_bit_duration_ms": 35.0},
+    }
+    _write(path, subject)
+    plan = _plan(v2)
+    assert any("barcode.bit_duration_s differs per task" in r for r in plan.refusals)
 
 
 def test_site_task_value_above_setup_value_is_refused(v2: Path) -> None:
@@ -377,10 +404,6 @@ def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) ->
         {"default": {"OPEN_MS": 500}, "mode": {"long": {"OPEN_MS": 2000, "CYCLES": 3}}},
     )
     map_data = _map(
-        expected_differences=[
-            # the setup barcode reaches every run, procedures too
-            {"id": "barcode", "keys": ["barcode_bit_duration_ms"], "kinds": ["added"]}
-        ],
         procedures={
             "flush": {
                 "requires": ["bpod", "box"],
@@ -411,7 +434,8 @@ def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) ->
     _baseline(base, "flush-task", "", {"OPEN_MS": 500.0, "CYCLES": 1}, keys, {})
     _baseline(base, "flush-task", "long", {"OPEN_MS": 2000.0, "CYCLES": 4}, keys, {})
     report = checker.run(base)
-    assert (report.expected, report.unexpected) == (1, 1)
+    # the setup's per-task barcode no longer reaches the procedure run
+    assert (report.expected, report.unexpected) == (0, 1)
     unexpected = [g for g in report.groups if g[1] == "CYCLES"]
     assert [g[:3] for g in unexpected] == [("flush-task", "CYCLES", "changed")]
 
