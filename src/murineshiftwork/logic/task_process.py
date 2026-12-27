@@ -793,12 +793,13 @@ class TaskProcess:
             return
         try:
             record = recorder.finish()
-        except Exception:  # noqa: BLE001 - the records keep the updates; report, go on
+        except Exception as exc:  # noqa: BLE001 - the records keep the updates
             logging.exception(
                 "schema 3 state not applied; the updates stay in the session's "
                 "state.jsonl"
             )
-            return
+            # in the session YAML too, so the failure travels with the session
+            record = recorder.failure_record(exc)
         if record and self.session_paths:
             update_session_yaml(
                 self.session_paths["session_file_path"], state_apply=record

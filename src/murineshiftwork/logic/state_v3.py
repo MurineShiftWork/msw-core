@@ -75,7 +75,10 @@ class StateRecorder:
         self.box = (run.uses or {}).get("box") or ""
         self.basis = run.state_revision
         self.started_at = started_at or datetime.now(UTC).astimezone()
-        self._start = copy.deepcopy(dict(run.state or {}))
+        from murineshiftwork.config.frozen import thaw
+
+        # plain dicts and lists, as v2 loaded them: a task may change what it loads
+        self._start = thaw(dict(run.state or {}))
         self._current = copy.deepcopy(self._start)
         self._box = copy.deepcopy(prepared.bound.boxes.get(self.box) or {})
         self._updates: list[Any] = []
@@ -84,6 +87,8 @@ class StateRecorder:
         self._config_root = prepared.config_root or None
         self.simulated = bool(getattr(prepared.bound, "simulated", False))
         self.connector: Any = None
+        #: why the last calibration was not recorded ("" when it was)
+        self.last_refusal = ""
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -162,14 +167,31 @@ class StateRecorder:
         )
         return result.model_dump(mode="json")
 
+    def failure_record(self, exc: BaseException) -> dict[str, Any]:
+        """The ``state_apply`` record of an apply that raised: the error, how many
+        updates are left unapplied, and the file in the session folder that holds
+        them."""
+        lines = str(exc).strip().splitlines()
+        record: dict[str, Any] = {
+            "error": f"{type(exc).__name__}: {lines[0]}"
+            if lines
+            else type(exc).__name__,
+            "pending": len(self._updates),
+        }
+        if self.connector is not None:
+            record["file"] = self.connector.files["state"]
+        return record
+
     # -- subject state -------------------------------------------------------
 
     def task_state(self, task: str) -> dict[str, Any]:
         """The task's state as this run sees it: its start, plus its own saves."""
+        from murineshiftwork.config.frozen import thaw
+
         if task != self.task:
             return {}
         with self._lock:
-            return copy.deepcopy(self._current)
+            return thaw(self._current)
 
     def save_task_state(self, subject: str, task: str, state: dict[str, Any]) -> None:
         """Record a v2 ``task_state`` deep merge as one update per top-level key.
@@ -202,7 +224,8 @@ class StateRecorder:
         """Record a v2 ``ValveCalibration`` as the valve's schema 3 calibration.
 
         Returns False, recording nothing, when the quality check fails without
-        ``force`` (as the v2 writer).
+        ``force`` (as the v2 writer), or when schema 3 refuses the calibration
+        (``force`` cannot override that). ``last_refusal`` then says why.
 
         Raises:
             ValueError: another setup than the run's, a run without a box, or a
@@ -218,6 +241,7 @@ class StateRecorder:
         valves = {str(k): v for k, v in (self._box.get("valves") or {}).items()}
         if key not in valves:
             raise ValueError(f"box {self.box!r} has no valve {key}")
+        self.last_refusal = ""
         ok, reason = calibration.check_quality()
         if not ok:
             if not force:
@@ -227,6 +251,7 @@ class StateRecorder:
                     key,
                     reason,
                 )
+                self.last_refusal = f"valve {key}: {reason}"
                 return False
             log.warning(
                 "Calibration for valve %s failed validation (%s): recording it "
@@ -234,15 +259,12 @@ class StateRecorder:
                 key,
                 reason,
             )
-        try:
-            value = self._calibration_record(key, calibration)
-        except ValueError as exc:  # pydantic's ValidationError included
+        value, refusal = self._calibration_record(key, calibration)
+        if value is None:
             log.error(
-                "Calibration for valve %s cannot be stored in schema 3, even forced: "
-                "%s",
-                key,
-                str(exc).splitlines()[0] if str(exc) else exc,
+                "Calibration not recorded, and force cannot override it: %s", refusal
             )
+            self.last_refusal = refusal
             return False
         before = (valves[key] or {}).get("calibration")
         with self._lock:
@@ -261,12 +283,19 @@ class StateRecorder:
         )
         return True
 
-    def _calibration_record(self, valve: str, calibration: Any) -> dict[str, Any]:
+    def _calibration_record(
+        self, valve: str, calibration: Any
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The valve's schema 3 calibration record, or None and why schema 3 refuses
+        it (e.g. ``valve 1: volume at 0.01 s is -0.02 ul; schema 3 needs >= 0``)."""
         from murineshiftwork.components import ValveCalibration
 
         from murineshiftwork.logic.calibration.stored_fit import fit_record
 
         points = [[float(s), float(ul)] for s, ul in calibration.points]
+        refusal = _point_refusal(points)
+        if refusal:
+            return None, f"valve {valve}: {refusal}"
         ports = {str(k): v for k, v in (self._box.get("ports") or {}).items()}
         reward = (ports.get(valve) or {}).get("reward") or {}
         try:
@@ -274,14 +303,17 @@ class StateRecorder:
         except ValueError as exc:  # stored without a fit; bind fits on read
             log.warning("valve %s: fit not stored (%s); fitted when used", valve, exc)
             fit = {"model": calibration.fit_model}
-        record = ValveCalibration.from_pairs(
-            points,
-            substance=reward.get("substance") or "water",
-            measured_at=_aware(calibration.updated),
-            provenance={"source": "procedure", "run_id": self.run_id},
-            fit=fit,
-        )
-        return record.model_dump(mode="json", exclude_none=True)
+        try:
+            record = ValveCalibration.from_pairs(
+                points,
+                substance=reward.get("substance") or "water",
+                measured_at=_aware(calibration.updated),
+                provenance={"source": "procedure", "run_id": self.run_id},
+                fit=fit,
+            )
+        except ValueError as exc:  # pydantic's ValidationError included
+            return None, f"valve {valve}: {_validation_reason(exc)}"
+        return record.model_dump(mode="json", exclude_none=True), ""
 
     # -- records -------------------------------------------------------------
 
@@ -304,6 +336,39 @@ class StateRecorder:
         if self.connector is not None:
             self.connector.record_state(update)
         self._updates.append(update)
+
+
+def _point_refusal(points: list[list[float]]) -> str:
+    """Why schema 3 refuses one of the ``[open_s, volume_ul]`` points; "" if none."""
+    from murineshiftwork.components.calibration import CalibrationPoint
+    from pydantic import ValidationError
+
+    for open_s, volume_ul in points:
+        try:
+            CalibrationPoint(open_s=open_s, volume_ul=volume_ul)
+        except ValidationError as exc:
+            err = exc.errors(include_url=False)[0]
+            bound = (err.get("ctx") or {}).get("ge")
+            need = f"schema 3 needs >= {bound:g}" if bound is not None else err["msg"]
+            if err["loc"] and err["loc"][0] == "volume_ul":
+                return f"volume at {open_s:g} s is {volume_ul:g} ul; {need}"
+            return f"open time of the point [{open_s:g}, {volume_ul:g}]: {need}"
+    return ""
+
+
+def _validation_reason(exc: ValueError) -> str:
+    """One line from a (pydantic) validation error: each field and its message."""
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        try:
+            return "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'value'}: {e['msg']}"
+                for e in errors(include_url=False)
+            )
+        except Exception:  # noqa: BLE001 - fall back to the text
+            pass
+    lines = str(exc).strip().splitlines()
+    return lines[0] if lines else type(exc).__name__
 
 
 def _name(ref: Any) -> str:
