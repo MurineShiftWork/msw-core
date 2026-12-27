@@ -83,6 +83,13 @@ def update_valve_calibration(
     Raises FileNotFoundError if the setup YAML does not exist yet (create it first
     or run `murineshiftwork register` for the setup).
     """
+    from murineshiftwork.logic.state_v3 import active_recorder
+
+    recorder = active_recorder()
+    if recorder is not None:  # a schema 3 run: a state update, applied at its end
+        return recorder.save_valve_calibration(
+            setup_name, valve_id, new_calibration, force=force
+        )
     path = Path(config_dir) / "setups" / f"{setup_name}.yaml"
     if not path.exists():
         raise FileNotFoundError(
@@ -215,7 +222,12 @@ def save_subject_task_state(
     ``state={"sequences": {"default": {"level": 7, "updated": "..."}}}``.
     """
     from murineshiftwork.logic.config import deep_merge
+    from murineshiftwork.logic.state_v3 import active_recorder
 
+    recorder = active_recorder()
+    if recorder is not None:  # a schema 3 run: a state update, applied at its end
+        recorder.save_task_state(subject_name, task_name, state)
+        return
     path, raw = _load_or_seed_subject(config_dir, subject_name)
     task_states = raw.setdefault("task_state", {})
     task_states[task_name] = deep_merge(task_states.get(task_name) or {}, state)
@@ -368,6 +380,15 @@ def load_subject_config(
     """
     if not subject_name:
         return None
+    from murineshiftwork.logic.state_v3 import active_recorder
+
+    recorder = active_recorder()
+    if recorder is not None and recorder.subject == subject_name:
+        # a schema 3 run: the subject's state as the run resolved it, plus its saves
+        return SubjectConfig(
+            name=subject_name,
+            task_state={recorder.task: recorder.task_state(recorder.task)},
+        )
     path = Path(config_dir) / "subjects" / f"{subject_name}.yaml"
     if not path.exists():
         logging.debug(f"No subject config at {path}: using INI fallback")
