@@ -351,6 +351,7 @@ class TaskProcess:
     """
 
     _stop_requested = False  # set by the first stop_task(); guards later Ctrl+C presses
+    _session_ended = False  # set by _end_session(): the session's end ran once
 
     # Input
     serial_port = None
@@ -462,6 +463,16 @@ class TaskProcess:
         append_acquisition_to_session(
             _container, self.session_paths["session_basename"]
         )
+        # From here on the session exists: a failure ends it, never leaves it running.
+        try:
+            self._start_session(bpod, devices, require_bpod, auto_init, auto_start)
+        except BaseException as exc:
+            self._abort_start(exc)
+            raise
+
+    def _start_session(self, bpod, devices, require_bpod, auto_init, auto_start):
+        """The constructor's work once the session folder and its manifest exist."""
+        _container = Path(self.session_paths["session_folder"]).parent
         _host_info = self.input_kwargs.get("host_session_info")
         if _host_info is not None:
             from murineshiftwork.hardware.host_observer import observe_host
@@ -548,6 +559,32 @@ class TaskProcess:
         self.persist_settings()
         self._start_relay()
 
+        # Build the hook context and load the hooks before the devices open: a run whose
+        # devices fail still runs its post-task hooks (the end push) as it ends.
+        _task_settings = self.input_kwargs.get("settings.task.patched", {})
+        _execution_config = self.input_kwargs.get("execution_config")
+        # Read the resolved setup from the typed RunContext (spine refactor), falling back to the
+        # legacy execution_config bundle. The HookContext still receives execution_config for hooks
+        # that read it (migrated in a later phase).
+        _setup_config = _resolve_hook_setup(
+            self.input_kwargs.get("run_context"), _execution_config
+        )
+        _v3 = self.input_kwargs.get("v3_prepared")
+        self._hook_ctx = HookContext(
+            subject=self.subject,
+            task_name=self.task_name,
+            task_settings=_task_settings,
+            session_paths=self.session_paths,
+            execution_config=_execution_config,
+            services=dict(_v3.bound.services) if _v3 is not None else {},
+            hooks_settings=(
+                {h["path"]: h["settings"] for h in _v3.hooks.values()}
+                if _v3 is not None
+                else {}
+            ),
+        )
+        self._pre_hooks, self._post_hooks = collect_hooks(_setup_config, _task_settings)
+
         # Acquire the run's devices. A caller may inject a `bpod` handle or a pre-opened `devices`
         # collection and keep ownership; otherwise open the declared collection HERE - now that the
         # session folder exists, which bpod needs for its pybpod workspace. This is the single bpod
@@ -573,41 +610,12 @@ class TaskProcess:
                 f"and no serial port (serial_port_bpod={self.serial_port!r})."
             )
 
-        # Build hook context and load hooks (after bpod is connected)
-        _task_settings = self.input_kwargs.get("settings.task.patched", {})
-        _execution_config = self.input_kwargs.get("execution_config")
-        # Read the resolved setup from the typed RunContext (spine refactor), falling back to the
-        # legacy execution_config bundle. The HookContext still receives execution_config for hooks
-        # that read it (migrated in a later phase).
-        _setup_config = _resolve_hook_setup(
-            self.input_kwargs.get("run_context"), _execution_config
-        )
-        _v3 = self.input_kwargs.get("v3_prepared")
-        self._hook_ctx = HookContext(
-            subject=self.subject,
-            task_name=self.task_name,
-            task_settings=_task_settings,
-            session_paths=self.session_paths,
-            execution_config=_execution_config,
-            services=dict(_v3.bound.services) if _v3 is not None else {},
-            hooks_settings=(
-                {h["path"]: h["settings"] for h in _v3.hooks.values()}
-                if _v3 is not None
-                else {}
-            ),
-        )
-        self._pre_hooks, self._post_hooks = collect_hooks(_setup_config, _task_settings)
-
         if auto_init:
-            try:
-                run_pre_hooks(
-                    self._pre_hooks,
-                    self._hook_ctx,
-                    provenance=self.input_kwargs.get("settings.task.provenance"),
-                )
-            except SessionAbortError:
-                self.exit_safely()
-                raise
+            run_pre_hooks(
+                self._pre_hooks,
+                self._hook_ctx,
+                provenance=self.input_kwargs.get("settings.task.provenance"),
+            )
             logging.info("Task init: %s", self.task_name)
             self.init_task()
         if auto_start:
@@ -618,61 +626,126 @@ class TaskProcess:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        post_exc = None
+        # first, so a Ctrl+C during the teardown (camera stop, end push) warns
+        # instead of cutting it short
+        self._guard_teardown()
         task_exc = getattr(self.task_runner, "exception", None)
-        try:
-            # cameras stop before the post-task hooks, so a hook pushing the session
-            # folder carries the cameras' outcome
-            from murineshiftwork.hardware.camera.session import stop_run_sessions
-
-            stop_run_sessions(
-                "completed" if exc_type is None and task_exc is None else "aborted"
-            )
-            # a schema 3 run's state changes go to the tree before the post-task
-            # hooks, so a hook pushing the session carries them and their outcome
-            self._finish_v3_state()
-            status = self._end_status(exc_type, task_exc)
-            # how the run ended, also before the hooks (logic/run_outcome.py)
-            self._record_outcome(status)
-            if self._hook_ctx is not None:
-                try:
-                    run_post_hooks(self._post_hooks, self._hook_ctx)
-                except SessionAbortError as exc:
-                    post_exc = exc
-                self._record_hook_output()
-            if self.session_paths:
-                _container = Path(self.session_paths["session_folder"]).parent
-                finalize_acquisition_in_session(
-                    _container, self.session_paths["session_basename"], status=status
-                )
-                _host_info = self.input_kwargs.get("host_session_info")
-                if _host_info is not None:
-                    from murineshiftwork.hardware.host_observer import (
-                        end_host_observation,
-                    )
-
-                    end_host_observation(
-                        _container,
-                        _host_info,
-                        observer=self.session_paths["session_basename"],
-                        target=self.input_kwargs.get("host_session_target"),
-                    )
-        finally:
-            # Always finalise the trial-data write + tear down hardware, even if a post-hook or the
-            # acquisition finalise raised: a session must not end with its df unflushed or a device
-            # left open.
-            self.exit_safely()
-            if (
-                self._stop_requested
-                and threading.current_thread() is threading.main_thread()
-            ):
-                interrupts_raise()
-        if post_exc is not None:
-            raise post_exc
+        status = self._end_status(exc_type, task_exc)
+        failure = self._end_session(
+            status,
+            "completed" if exc_type is None and task_exc is None else "aborted",
+        )
+        if failure is not None:
+            raise failure
         if exc_type is None and task_exc is not None:
             raise TaskFailedError(
                 f"task {self.task_name!r} failed: {task_exc!r}"
             ) from task_exc
+
+    def _guard_teardown(self) -> None:
+        """Further interrupts warn while the session ends (installed once)."""
+        if not self._stop_requested:
+            _guard_shutdown_from_ctrl_c()
+
+    def _abort_start(self, exc: BaseException) -> None:
+        """End a session whose start failed: ``aborted`` (``stopped`` for an
+        interrupt), with its outcome, post-task hooks and finalised manifest.
+
+        The caller raises ``exc`` again; a failing step is only logged.
+        """
+        logging.error(
+            "Session start failed (%s: %s); ending the session",
+            type(exc).__name__,
+            exc,
+        )
+        self._guard_teardown()
+        if getattr(self, "_v3_state", None) is None and self.input_kwargs.get(
+            "v3_prepared"
+        ):
+            # the start failed before the recorder was attached: it still ends here
+            from murineshiftwork.logic.state_v3 import active_recorder
+
+            self._v3_state = active_recorder()
+        status = self._end_status(type(exc), None)
+        failure = self._end_session(status, "aborted")
+        if failure is not None:
+            logging.error(
+                "Ending the failed session also failed: %s: %s",
+                type(failure).__name__,
+                failure,
+            )
+
+    def _end_session(self, status: str, camera_reason: str) -> BaseException | None:
+        """Every step that ends the session, each one run whatever the others did.
+
+        The order matters: cameras stop and state is applied before the outcome,
+        and the outcome is written before the post-task hooks, so a hook pushing the
+        session folder carries all three. Each step that raises (an interrupt
+        included) is logged and the next step runs. Returns the first exception;
+        runs once, a second call returns None.
+        """
+        if self._session_ended:
+            return None
+        self._session_ended = True
+        steps = [
+            ("stop the cameras", lambda: self._stop_cameras(camera_reason)),
+            ("apply the schema 3 state", self._finish_v3_state),
+            ("record the outcome", lambda: self._record_outcome(status)),
+            ("run the post-task hooks", self._run_post_hooks),
+            ("record the hooks' output", self._record_hook_output),
+            ("finalise the manifest", lambda: self._finalise_manifest(status)),
+            ("end the host observation", self._end_host_observation),
+            ("close the devices", self.exit_safely),
+        ]
+        first: BaseException | None = None
+        for name, step in steps:
+            try:
+                step()
+            except BaseException as exc:  # noqa: BLE001 - the next steps must still run
+                logging.error(
+                    "Session end: could not %s: %s: %s",
+                    name,
+                    type(exc).__name__,
+                    exc,
+                    exc_info=not isinstance(exc, SessionAbortError),
+                )
+                first = first or exc
+        # the teardown guard is done: interrupts raise again
+        if threading.current_thread() is threading.main_thread():
+            interrupts_raise()
+        return first
+
+    @staticmethod
+    def _stop_cameras(reason: str) -> None:
+        from murineshiftwork.hardware.camera.session import stop_run_sessions
+
+        stop_run_sessions(reason)
+
+    def _run_post_hooks(self) -> None:
+        if self._hook_ctx is not None:
+            run_post_hooks(self._post_hooks, self._hook_ctx)
+
+    def _finalise_manifest(self, status: str) -> None:
+        if not self.session_paths:
+            return
+        finalize_acquisition_in_session(
+            Path(self.session_paths["session_folder"]).parent,
+            self.session_paths["session_basename"],
+            status=status,
+        )
+
+    def _end_host_observation(self) -> None:
+        _host_info = self.input_kwargs.get("host_session_info")
+        if _host_info is None or not self.session_paths:
+            return
+        from murineshiftwork.hardware.host_observer import end_host_observation
+
+        end_host_observation(
+            Path(self.session_paths["session_folder"]).parent,
+            _host_info,
+            observer=self.session_paths["session_basename"],
+            target=self.input_kwargs.get("host_session_target"),
+        )
 
     def _record_hook_output(self) -> None:
         """The hooks' ``output`` in the session YAML (``hook_output``), after the

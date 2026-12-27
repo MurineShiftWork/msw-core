@@ -258,7 +258,8 @@ def run_task(**args_dict):
     # From here on every real device open refuses in a --simulate run (also in the task's
     # child process), so a task that builds its own connection cannot reach the rig.
     mark_simulated(ctx.simulate)
-    # Ctrl+Break and closing the console (Windows) stop a run as Ctrl+C does
+    # SIGTERM and SIGHUP (POSIX), Ctrl+Break and closing the console (Windows) stop a
+    # run as Ctrl+C does (logic/interrupts.py)
     if threading.current_thread() is threading.main_thread():
         interrupts_raise()
     reset_run_sessions()

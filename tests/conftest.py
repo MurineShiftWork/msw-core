@@ -147,3 +147,13 @@ def pytest_configure(config: pytest.Config) -> None:
             _ImportSkipGuard(config.getoption("--allow-import-skip")),
             "import-skip-guard",
         )
+
+
+@pytest.fixture(autouse=True)
+def _forget_operator_stop():
+    """An operator stop is per process: one test's stop must not end the next as stopped."""
+    from murineshiftwork.logic.task_process import reset_operator_stop
+
+    reset_operator_stop()
+    yield
+    reset_operator_stop()
