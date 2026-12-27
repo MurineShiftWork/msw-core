@@ -58,6 +58,9 @@ class TrialRelay(multiprocessing.Process):
     def run(self) -> None:
         # Ctrl+C reaches every process in the console; the parent stops this one.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        from murineshiftwork.logic.parent_watch import exit_with_parent
+
+        exit_with_parent("msw-trial-relay")
         self._post("start", self._session_start_payload)
         while True:
             try:
