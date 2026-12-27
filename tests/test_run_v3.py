@@ -315,5 +315,52 @@ def test_the_session_records_where_its_data_went() -> None:
         resolved_by={},
         run_id="r",
     )
-    prepared = PreparedRun(None, run, None, {}, None, data_dir="/d", data_from="-o")
+    request = SimpleNamespace(files=())
+    prepared = PreparedRun(request, run, None, {}, None, data_dir="/d", data_from="-o")
     assert config_block(prepared, "b")["data_dir"] == {"path": "/d", "from": "-o"}
+
+
+def test_the_tree_source_is_its_git_revision_and_dirty_state(tmp_path) -> None:
+    import subprocess
+
+    from murineshiftwork.logic.run_v3 import tree_source
+
+    assert tree_source(tmp_path).kind == "dir"
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (tmp_path / "setups").mkdir()
+    (tmp_path / "setups" / "a.yaml").write_text("x: 1\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "c", "--no-gpg-sign"], check=True)
+    clean = tree_source(tmp_path)
+    assert (clean.kind, clean.dirty, len(clean.revision)) == ("git", False, 40)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "s.yaml").write_text("y: 1\n")
+    assert tree_source(tmp_path).dirty
+
+
+def test_the_config_block_records_extra_files_and_the_migration(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.config.request import FileRef
+
+    from murineshiftwork.logic.run_v3 import PreparedRun, _file_ref, config_block
+
+    extra = tmp_path / "x.yaml"
+    extra.write_bytes(b"a: 1\n")
+    ref = _file_ref(extra)
+    assert ref == FileRef(path=str(extra), sha256=ref.sha256) and len(ref.sha256) == 64
+    run = SimpleNamespace(
+        schema_version=3,
+        payload_sha256="p",
+        source=SimpleNamespace(model_dump=lambda **_: {}),
+        resolved_by={},
+        run_id="r",
+    )
+    request = SimpleNamespace(files=(ref,))
+    migrate = {"path": "/m", "map_sha256": "a", "aliases_sha256": "b"}
+    block = config_block(
+        PreparedRun(request, run, None, {}, None, migrate=migrate), "b"
+    )
+    assert block["files"] == [{"path": str(extra), "sha256": ref.sha256}]
+    assert block["migrate"] == migrate

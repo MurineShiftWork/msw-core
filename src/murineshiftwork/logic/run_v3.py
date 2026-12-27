@@ -72,6 +72,46 @@ class PreparedRun:
     data_from: str = ""
     config_root: str = ""
     """The tree the run was resolved from, where its state is applied."""
+    migrate: dict[str, Any] = field(default_factory=dict)
+    """The map and alias table that translated the run: path and content hashes."""
+
+
+def _sha256(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_ref(path: Path) -> Any:
+    """A ``--v3-file`` as the request records it: as given, with its hash."""
+    from murineshiftwork.config.request import FileRef
+
+    return FileRef(path=str(path), sha256=_sha256(path.read_bytes()))
+
+
+def tree_source(root: Path) -> Any:
+    """The tree's ``RunSource``: git revision and whether anything under ``root``
+    differs from it (untracked files and ``state/`` included: both change what
+    runs). Outside git, a plain directory with neither."""
+    import subprocess
+
+    from murineshiftwork.config import RunSource
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    try:
+        revision = git("rev-parse", "HEAD").strip()
+        dirty = bool(git("status", "--porcelain", "--", ".").strip())
+    except (OSError, subprocess.SubprocessError):
+        return RunSource(kind="dir")
+    return RunSource(kind="git", revision=revision, dirty=dirty)
 
 
 class V3Config:
@@ -102,15 +142,24 @@ class V3Config:
         for name in ("map.yaml", "aliases.yaml"):
             if not (migrate / name).is_file():
                 raise RunV3Error(f"{migrate / name} not found (--v3-migrate)")
-        map_data = yaml.safe_load((migrate / "map.yaml").read_text("utf-8")) or {}
-        aliases = yaml.safe_load((migrate / "aliases.yaml").read_text("utf-8")) or {}
+        texts = {n: (migrate / n).read_bytes() for n in ("map.yaml", "aliases.yaml")}
+        map_data = yaml.safe_load(texts["map.yaml"].decode("utf-8-sig")) or {}
+        aliases = yaml.safe_load(texts["aliases.yaml"].decode("utf-8-sig")) or {}
         self.root = Path(root)
+        self.migrate = {
+            "path": str(migrate.resolve()),
+            "map_sha256": _sha256(texts["map.yaml"]),
+            "aliases_sha256": _sha256(texts["aliases.yaml"]),
+        }
+        self.files = tuple(_file_ref(Path(p)) for p in extra_files)
         self.bridge = eq.Equivalence(
             self.root,
             map_data,
             aliases,
             eq.find_task_dirs([Path(p) for p in task_dirs]),
             extra_files=[Path(p) for p in extra_files],
+            source=tree_source(self.root),
+            labelled=True,
         )
 
     def prepare(
@@ -151,7 +200,7 @@ class V3Config:
                 "task package: " + "; ".join(self.bridge.packages[task].problems)
             )
         overrides = run_overrides(self.bridge.table, task, task_settings)
-        request = self.bridge.request(combo, overrides=overrides)
+        request = self.bridge.request(combo, overrides=overrides, files=self.files)
         run = self.bridge.resolve_combo(combo, request=request)
         bound = bind(run, host, simulate=simulate, now=now)
         pkg = self.bridge.packages[task]
@@ -180,6 +229,7 @@ class V3Config:
             setup_config,
             hooks,
             config_root=str(self.root),
+            migrate=dict(self.migrate),
         )
 
     def setup_camera_groups(self, setup: str, *, host: Any = None) -> list[Any]:
@@ -416,6 +466,8 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
         "resolved_by": run.resolved_by,
         "run_id": str(run.run_id),
         "data_dir": {"path": prepared.data_dir, "from": prepared.data_from},
+        "files": [f.model_dump(mode="json") for f in prepared.request.files],
+        "migrate": prepared.migrate,
     }
 
 

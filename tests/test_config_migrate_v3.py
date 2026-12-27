@@ -538,3 +538,20 @@ def test_an_empty_endpoint_is_left_out_of_the_host_file(
 def test_dropped_keys_are_noted(v2: Path) -> None:
     plan = _plan(v2)
     assert any("legacy_file" in note and "dropped" in note for note in plan.notes)
+
+
+def test_a_labelled_resolve_names_each_values_file(v2: Path, tmp_path: Path) -> None:
+    from murineshiftwork.config import RunSource
+
+    plan = _plan(v2, _map())
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    source = RunSource(kind="git", revision="abc", dirty=True)
+    checker = eq.Equivalence(out, _map(), ALIASES, {}, source=source, labelled=True)
+    combo = {"task": "task-a", "mode": "", "setup": "setup-a", "subject": SUBJECT}
+    run = checker.resolve_combo(combo)
+    assert (run.source.revision, run.source.dirty) == ("abc", True)
+    origins = {p.file for p in run.provenance.values()}
+    assert any(f and f.startswith("setups/") for f in origins)
+    bare = eq.Equivalence(out, _map(), ALIASES, {}).resolve_combo(combo)
+    assert bare.payload_sha256 == run.payload_sha256
