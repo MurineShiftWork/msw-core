@@ -206,3 +206,35 @@ def test_a_refusal_for_another_reason_is_a_change():
     diffs = impact.diff_trees(_FakeTree("a", "old"), _FakeTree("a", "new"), [A])
     assert diffs[0].diff.status == "changed"
     assert "old -> new" in diffs[0].diff.error
+
+
+class _Run:
+    def __init__(self, name):
+        self.name, self.provenance = name, {"/x": "file"}
+
+    def model_copy(self, update):
+        copy = _Run(self.name)
+        copy.__dict__.update(update)
+        return copy
+
+
+class _Resolving(_FakeTree):
+    def __init__(self):
+        super().__init__("abc")
+        self.calls = 0
+
+    def resolve_combo(self, combo, run_id=None):
+        self.calls += 1
+        return _Run(combo["setup"])
+
+
+def test_a_diff_keeps_one_run_and_edits_keep_every_run_without_provenance():
+    combos = [A, B, {**A, "setup": "c"}]
+    streaming = impact.Resolved(_Resolving(), keep=False)
+    for combo in combos:
+        streaming(combo)
+    assert len(streaming._runs) == 1
+    kept = impact.Resolved(_Resolving())
+    for combo in [*combos, *combos]:
+        assert kept(combo).provenance == {}
+    assert (len(kept._runs), kept.tree.calls) == (3, 3)
