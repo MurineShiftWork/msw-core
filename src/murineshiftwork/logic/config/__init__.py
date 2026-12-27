@@ -19,6 +19,7 @@ from murineshiftwork.logic.config.ini import (  # noqa: F401
 )
 from murineshiftwork.logic.config.io import (  # noqa: F401
     SchemaVersionError,
+    last_calibration_refusal,
     load_setup_config,
     load_subject_config,
     migrate_schema,

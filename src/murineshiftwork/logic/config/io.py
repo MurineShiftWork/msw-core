@@ -112,6 +112,31 @@ def _refuse_schema3_tree(config_dir: str | Path) -> None:
         )
 
 
+_last_calibration_refusal = ""
+
+
+def last_calibration_refusal() -> str:
+    """Why the last :func:`update_valve_calibration` call in this process recorded
+    nothing, or ``""`` when it recorded the calibration.
+
+    A calibration task prints it after a ``False`` return: the quality check that
+    failed (v2 and schema 3), or what schema 3 refused (that ``force`` cannot
+    override).
+    """
+    return _last_calibration_refusal
+
+
+def _simulated(what: str) -> bool:
+    """True in a simulated run, after logging that ``what`` is not written: a
+    simulated run must not change the config it ran from."""
+    from murineshiftwork.hardware.simulate_guard import is_simulated
+
+    if is_simulated():
+        logging.info("simulate: %s not written", what)
+        return True
+    return False
+
+
 def update_valve_calibration(
     config_dir: str | Path,
     setup_name: str,
@@ -125,18 +150,25 @@ def update_valve_calibration(
     verbatim (comments are lost on round-trip through yaml.dump, but structure is kept).
 
     Validation is run before writing unless force=True.  Returns True if the file
-    was written, False if validation failed and force=False.
+    was written, False if validation failed and force=False;
+    :func:`last_calibration_refusal` then says why. In a schema 3 run the
+    calibration is recorded as a state update instead (``StateRecorder``).
 
     Raises FileNotFoundError if the setup YAML does not exist yet (create it first
     or run `murineshiftwork register` for the setup).
     """
+    global _last_calibration_refusal
     from murineshiftwork.logic.state_v3 import active_recorder
 
+    _last_calibration_refusal = ""
     recorder = active_recorder()
     if recorder is not None:  # a schema 3 run: a state update, applied at its end
-        return recorder.save_valve_calibration(
+        recorded = recorder.save_valve_calibration(
             setup_name, valve_id, new_calibration, force=force
         )
+        if not recorded:
+            _last_calibration_refusal = recorder.last_refusal
+        return recorded
     path = Path(config_dir) / "setups" / f"{setup_name}.yaml"
     if not path.exists():
         raise FileNotFoundError(
@@ -156,6 +188,7 @@ def update_valve_calibration(
                 f"Calibration for valve {valve_id} failed validation: {reason}. "
                 f"Not writing to {path}. Pass force=True to override."
             )
+            _last_calibration_refusal = f"valve {valve_id}: {reason}"
             return False
 
     with path.open(encoding="utf-8") as f:
@@ -230,7 +263,11 @@ def save_subject_task_overrides(
     Merges into existing task_overrides without overwriting other keys.
     Typical callers:
       - stage writeback: overrides={"stage_position": "mouse_t001"}
+
+    Nothing is written in a simulated run (logged instead).
     """
+    if _simulated(f"task_overrides {overrides} of subject {subject_name!r}"):
+        return
     path, raw = _load_or_seed_subject(config_dir, subject_name)
     raw.setdefault("task_overrides", {}).setdefault(task_name, {}).update(overrides)
 
@@ -296,8 +333,11 @@ def update_stage_config(
 
     Only axis limits (position_min, position_max, velocity_max, operating_mode) and
     known_positions are written: position_raw is transient hardware state and is skipped.
-    Returns True if the file was written.
+    Returns True if the file was written; False in a simulated run, which writes
+    nothing (logged instead).
     """
+    if _simulated(f"stage config of setup {setup_name!r}"):
+        return False
     path = Path(config_dir) / "setups" / f"{setup_name}.yaml"
     if not path.exists():
         raise FileNotFoundError(f"Setup config not found: {path}")
