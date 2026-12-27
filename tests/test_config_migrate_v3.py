@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -555,3 +556,108 @@ def test_a_labelled_resolve_names_each_values_file(v2: Path, tmp_path: Path) -> 
     assert any(f and f.startswith("setups/") for f in origins)
     bare = eq.Equivalence(out, _map(), ALIASES, {}).resolve_combo(combo)
     assert bare.payload_sha256 == run.payload_sha256
+
+
+GROUP_V2: list[dict[str, Any]] = [
+    {
+        "name": "cam_legacy",
+        "backend": "cam_backend",
+        "settings": {"config": "/srv/configs/device_configs/cameras/rig.yaml"},
+        "units": [
+            {"name": "top", "hw_id": "1001", "index": 0},
+            {"name": "back", "hw_id": "1002", "index": 1},
+        ],
+    }
+]
+CAMERA_ENTRY: dict[str, Any] = {
+    "id": "camera-group",
+    "setups": ["setup-a"],
+    "tasks": ["task-a"],
+    "keys": ["run.camera_groups", "run.config_file_camera"],
+    "rewrite": [
+        {"prefix": "/srv/configs/", "to": "<config_dir>/"},
+        {"field": "name", "from": "cam_legacy", "to": "cam"},
+    ],
+}
+COMBO = {"setup": "setup-a", "task": "task-a", "subject": SUBJECT, "mode": ""}
+
+
+def _group_v3(**unit_back) -> list:
+    group = copy.deepcopy(GROUP_V2[0])
+    group["name"] = "cam"
+    group["settings"]["config"] = "<config_dir>/device_configs/cameras/rig.yaml"
+    group["units"][1].update(unit_back)
+    return [group]
+
+
+def test_rewrite_pins_the_value_an_entry_explains(v2: Path, tmp_path: Path) -> None:
+    checker = _checker(v2, tmp_path, _map(expected_differences=[CAMERA_ENTRY]))
+    same_cameras = eq.Diff("run.camera_groups", "changed", GROUP_V2, _group_v3())
+    assert checker.match(COMBO, same_cameras) == "camera-group"
+    path = eq.Diff(
+        "run.config_file_camera",
+        "changed",
+        "/srv/configs/device_configs/cameras/rig.yaml",
+        "<config_dir>/device_configs/cameras/rig.yaml",
+    )
+    assert checker.match(COMBO, path) == "camera-group"
+    # the backend is not a name: the field-limited rule leaves an equal string alone
+    assert eq.rewrite(GROUP_V2, CAMERA_ENTRY["rewrite"])[0]["backend"] == "cam_backend"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [{"hw_id": "9999"}, {"index": 3}, {"name": "side"}],
+)
+def test_a_camera_mutation_is_unexpected(
+    v2: Path, tmp_path: Path, mutation: dict
+) -> None:
+    checker = _checker(v2, tmp_path, _map(expected_differences=[CAMERA_ENTRY]))
+    diff = eq.Diff("run.camera_groups", "changed", GROUP_V2, _group_v3(**mutation))
+    assert checker.match(COMBO, diff) is None
+
+
+def test_rewrite_entry_does_not_explain_another_path_or_kind(
+    v2: Path, tmp_path: Path
+) -> None:
+    checker = _checker(v2, tmp_path, _map(expected_differences=[CAMERA_ENTRY]))
+    other = eq.Diff(
+        "run.config_file_camera",
+        "changed",
+        "/srv/configs/device_configs/cameras/rig.yaml",
+        "<config_dir>/device_configs/cameras/other.yaml",
+    )
+    assert checker.match(COMBO, other) is None
+    missing = eq.Diff("run.camera_groups", "missing", GROUP_V2, None)
+    assert checker.match(COMBO, missing) is None
+
+
+def test_entries_apply_only_to_their_setups_and_tasks(v2: Path, tmp_path: Path) -> None:
+    refusal = {
+        "id": "requires",
+        "refusal": "RequirementError",
+        "message": "requires roles",
+        "setups": ["setup-a"],
+        "tasks": ["task-b"],
+    }
+    checker = _checker(v2, tmp_path, _map(expected_differences=[refusal]))
+    diff = eq.Diff("RequirementError", "refused", v3="requires roles ['scale']")
+    assert checker.match({**COMBO, "task": "task-b"}, diff) == "requires"
+    assert checker.match(COMBO, diff) is None
+    assert checker.match({**COMBO, "task": "task-b", "setup": "setup-b"}, diff) is None
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [],
+        [{"from": "a"}],
+        [{"from": "a", "prefix": "b", "to": "c"}],
+        [{"from": "a", "to": "b", "where": "x"}],
+        ["a"],
+    ],
+)
+def test_malformed_rewrite_is_refused(v2: Path, tmp_path: Path, rules) -> None:
+    entry = {"id": "bad", "keys": ["n_trials"], "rewrite": rules}
+    with pytest.raises(ValueError, match="bad"):
+        _checker(v2, tmp_path, _map(expected_differences=[entry]))
