@@ -25,7 +25,6 @@ msw-plugin-api without ``ResettableCameraBackend``).
 from __future__ import annotations
 
 import json
-import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -128,27 +127,10 @@ def _print_table(groups: list[dict[str, Any]]) -> None:
 
 
 def _v3_groups(setup: str, v3: dict[str, Any]) -> list[Any]:
-    """The setup's camera groups from a schema 3 tree, relative files resolved
-    against the tree as a run resolves them."""
-    from murineshiftwork.cli.cameras import _ConfigError
-    from murineshiftwork.cli.evaluate import _resolve_camera_groups
-    from murineshiftwork.logic.config.models import SetupConfig
-    from murineshiftwork.logic.run_v3 import V3Config
+    """Every camera group the setup uses in a schema 3 tree."""
+    from murineshiftwork.cli.cameras import _v3_session
 
-    migrate = v3.get("v3_migrate") or os.environ.get("MSW_V3_MIGRATE", "")
-    if not migrate:
-        raise _ConfigError(
-            "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
-        )
-    config = V3Config(v3["config_v3"], migrate, extra_files=v3.get("v3_files") or [])
-    groups = config.setup_camera_groups(setup)
-    args: dict[str, Any] = {
-        "config_dir": str(config.root),
-        "config_file_camera": "",
-        "task": "",
-    }
-    _resolve_camera_groups(args, SetupConfig(name=setup, cameras=groups))
-    return list(args["camera_groups"])
+    return list(_v3_session(setup, "", v3).groups)
 
 
 def reset_cameras(

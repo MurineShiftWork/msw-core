@@ -82,6 +82,49 @@ def _session(setup: str, task: str, config_dir: str):
     return CameraSession.from_run(args)
 
 
+def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
+    """The ``CameraSession`` of a schema 3 tree: every camera the setup uses, or,
+    with ``task``, the groups a run of it for ``subject`` starts (by_task and
+    subject settings included). Relative files resolve against the tree."""
+    import os
+
+    from murineshiftwork.cli.evaluate import (
+        _resolve_camera_groups,
+        _resolve_record_cameras,
+    )
+    from murineshiftwork.hardware.camera.session import CameraSession
+    from murineshiftwork.logic.config.models import SetupConfig
+    from murineshiftwork.logic.machine_config import resolve_data_dir
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    migrate = v3.get("v3_migrate") or os.environ.get("MSW_V3_MIGRATE", "")
+    if not migrate:
+        raise _ConfigError(
+            "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
+        )
+    config = V3Config(v3["config_v3"], migrate, extra_files=v3.get("v3_files") or [])
+    args: dict[str, Any] = {
+        "config_dir": str(config.root),
+        "config_file_camera": "",
+        "out_path": resolve_data_dir(),
+        "task": task,
+    }
+    if not task:
+        groups = config.setup_camera_groups(setup)
+        _resolve_camera_groups(args, SetupConfig(name=setup, cameras=groups))
+        return CameraSession(args["camera_groups"])
+    prepared = config.prepare(setup, subject or "_test_subject", task, simulate=True)
+    _resolve_camera_groups(args, prepared.setup)
+    patched = dict(prepared.settings)
+    args["settings.task.patched"] = patched
+    _resolve_record_cameras(args, patched)
+    if patched.get("record_video") and not any(
+        g.record == "with_video" for g in args["camera_groups"]
+    ):
+        raise _ConfigError("record_video is on but the setup has no video cameras")
+    return CameraSession.from_run(args)
+
+
 def _report(session) -> list[dict[str, Any]]:
     """Per group and camera: backend, version and the preflight state."""
     groups = []
@@ -142,35 +185,60 @@ def _print_table(groups: list[dict[str, Any]]) -> None:
 
 
 def check_cameras(
-    setup: str, task: str = "", config_dir: str = "", as_json: bool = False
+    setup: str,
+    task: str = "",
+    config_dir: str = "",
+    as_json: bool = False,
+    v3: dict[str, Any] | None = None,
+    subject: str = "",
 ) -> int:
     """Preflight the cameras a run would start and print one line per camera.
+
+    ``v3`` (``config_v3``, ``v3_migrate``, ``v3_files``) takes the groups from a
+    schema 3 tree; with ``task``, those a run of it for ``subject`` starts.
 
     Returns:
         ``EXIT_READY``, ``EXIT_NOT_READY`` or ``EXIT_CONFIG_ERROR``.
     """
     from msw_plugin_api.camera import CameraConfigError
+    from murineshiftwork.config import ConfigError
     from pydantic import ValidationError
 
     from murineshiftwork.cli.preflight import camera_group_file_error
     from murineshiftwork.hardware.camera.selection import CameraSelectionError
+    from murineshiftwork.logic.bind import BindError
     from murineshiftwork.logic.machine_config import resolve_config_dir
+    from murineshiftwork.logic.run_v3 import RunV3Error
 
     out: dict[str, Any] = {"setup": setup, "task": task or None}
     session = None
     try:
-        cfg = resolve_config_dir(cli_override=config_dir)
-        if not cfg or not Path(cfg).is_dir():
-            raise _ConfigError(
-                "config_dir not set: run 'msw init <config_dir>', set "
-                "MSW_CONFIG_DIR, or pass -cd"
-            )
-        session = _session(setup, task, cfg)
+        if v3 and v3.get("config_v3"):
+            if config_dir:
+                raise _ConfigError("-cd not taken with --v3: the config is the tree")
+            session = _v3_session(setup, task, v3, subject)
+        else:
+            if subject:
+                raise _ConfigError("-s is taken with --v3 only")
+            cfg = resolve_config_dir(cli_override=config_dir)
+            if not cfg or not Path(cfg).is_dir():
+                raise _ConfigError(
+                    "config_dir not set: run 'msw init <config_dir>', set "
+                    "MSW_CONFIG_DIR, or pass -cd"
+                )
+            session = _session(setup, task, cfg)
         errors = [e for e in map(camera_group_file_error, session.groups) if e]
         if errors:
             raise _ConfigError("\n".join(errors))
         session.preflight()
-    except (_ConfigError, CameraConfigError, CameraSelectionError) as exc:
+    except (
+        _ConfigError,
+        CameraConfigError,
+        CameraSelectionError,
+        RunV3Error,
+        ConfigError,
+        BindError,
+    ) as exc:
         return _config_error(out, str(exc), as_json)
     except ValidationError as exc:
         return _config_error(out, f"setup {setup!r}: {exc}", as_json)
@@ -216,6 +284,10 @@ def run_cameras_check(
     config_dir: str = "",
     as_json: bool = False,
     setup_flag: str = "",
+    subject: str = "",
+    config_v3: str | None = None,
+    v3_migrate: str | None = None,
+    v3_files: list[str] | None = None,
     **_,
 ) -> None:
     """Handler for ``msw cameras check``; the setup is positional or ``--setup``."""
@@ -232,4 +304,14 @@ def run_cameras_check(
             file=sys.stderr,
         )
         sys.exit(EXIT_CONFIG_ERROR)
-    sys.exit(check_cameras(setup, task=task, config_dir=config_dir, as_json=as_json))
+    v3 = {"config_v3": config_v3, "v3_migrate": v3_migrate, "v3_files": v3_files}
+    sys.exit(
+        check_cameras(
+            setup,
+            task=task,
+            config_dir=config_dir,
+            as_json=as_json,
+            v3=v3,
+            subject=subject,
+        )
+    )
