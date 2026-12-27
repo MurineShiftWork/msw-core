@@ -29,7 +29,8 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
 7. **Secrets.** Every ``{secret: name}`` is filled from this host (host file
    definition, ``MSW_SECRET_<NAME>``, ``~/.msw-secrets/<name>``). A missing secret
    refuses the run. Values are never written to the record.
-8. **Derived.** Valve fits per calibrated valve, with their age against the
+8. **Derived.** A liquid-reward port whose valve was calibrated with another
+   substance is refused. Valve fits per calibrated valve, with their age against the
    calibration policy, and the stage controller settings, through the same code v2
    uses, so a bound run executes as v2 would.
 
@@ -56,8 +57,6 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Final
 
-BOUND_RUN_MODEL: Final = "msw.bound_run"
-BOUND_RUN_VERSION: Final = "1.0"
 BY_PATH: Final = "/dev/serial/by-path/"
 SERIAL_TYPES: Final = frozenset({"bpod", "pulsepal", "stage_tower", "scale"})
 VALVE_SAMPLE_UL: Final = (1.0, 2.0, 5.0)
@@ -247,7 +246,12 @@ class BoundRun:
         return fit.s_for_ul(volume_ul)
 
     def to_record(self, bound_at: datetime) -> Any:
-        """``bound.json`` as msw-io's :class:`~murineshiftwork.session_model.BoundRecord`."""
+        """``bound.json`` as msw-io's :class:`~murineshiftwork.session_model.BoundRecord`.
+
+        ``host.warnings`` holds what bind accepted with a warning (a package
+        mismatch under ``policy.package_mismatch: warn``, an unused host service, a
+        stale calibration), so the record says what the run was bound despite.
+        """
         import getpass
 
         from murineshiftwork.config.frozen import thaw
@@ -265,6 +269,7 @@ class BoundRun:
                 "machine": self.machine,
                 "simulated": self.simulated,
                 **({"overrides": dict(self.host_set)} if self.host_set else {}),
+                "warnings": list(self.warnings),
             },
             packages={
                 k: v for k, v in _installed(thaw(self.run.packages)).items() if v
@@ -279,32 +284,6 @@ class BoundRun:
             secrets=dict(self.secrets),
             valves={str(n): v.record() for n, v in sorted(self.valves.items())},
         )
-
-    def record(self) -> dict[str, Any]:
-        """``bound.json``: what bind derived on this host, without secret values."""
-        from murineshiftwork.config.frozen import thaw
-
-        return {
-            "model": BOUND_RUN_MODEL,
-            "schema_version": BOUND_RUN_VERSION,
-            "run_id": str(self.run.run_id),
-            "payload_sha256": self.run.payload_sha256,
-            "machine": self.machine,
-            "simulated": self.simulated,
-            "host": {
-                "name": _host_name(),
-                "platform": sys.platform,
-                "packages": _installed(thaw(self.run.packages)),
-            },
-            "paths": dict(self.paths),
-            "services": self.services,
-            "ports": dict(self.ports),
-            "devices": self.devices,
-            "valves": {str(n): v.record() for n, v in sorted(self.valves.items())},
-            "stage": self.stage,
-            "secrets": dict(self.secrets),
-            "warnings": list(self.warnings),
-        }
 
 
 # ---------------------------------------------------------------------- bind
@@ -442,6 +421,7 @@ def bind(
     # 8. derived
     boxes = thaw(run.boxes)
     box = boxes.get(thaw(run.uses).get("box"), {}) if run.uses.get("box") else {}
+    _substances(box, problems)
     valves = _valves(box, settings, now, problems, warnings)
     stage = _stage(thaw(run.uses), devices, problems)
 
@@ -735,6 +715,23 @@ def _valves(
             s_for_ul=s_for_ul,
         )
     return out
+
+
+def _substances(box: Mapping[str, Any], problems: list[str]) -> None:
+    """A liquid-reward port's substance must be the one its valve was calibrated
+    with: a calibration is a volume per open time of that liquid only."""
+    valves = {str(n): v for n, v in (box.get("valves") or {}).items()}
+    for number, port in sorted((box.get("ports") or {}).items(), key=_int_key):
+        reward = (port or {}).get("reward") or {}
+        if reward.get("modality") != "liquid" or not reward.get("substance"):
+            continue
+        cal = (valves.get(str(number)) or {}).get("calibration") or {}
+        if cal.get("substance") and cal["substance"] != reward["substance"]:
+            problems.append(
+                f"port {number}: rewards {reward['substance']!r}, but valve "
+                f"{number} was calibrated with {cal['substance']!r}; recalibrate "
+                "the valve with that substance"
+            )
 
 
 def _int_key(item: tuple[Any, Any]) -> int:

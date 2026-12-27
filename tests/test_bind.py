@@ -156,10 +156,12 @@ def test_bind_applies_the_host_and_derives_what_execution_needs(run: Any) -> Non
     assert 0.01 < bound.valve_s_for_ul(1, 2.0) < 0.1
     with pytest.raises(ValueError, match="no calibration"):
         bound.valve_s_for_ul(3, 2.0)
-    record = bound.record()
-    assert record["model"] == "msw.bound_run"
-    assert record["payload_sha256"] == run.payload_sha256
-    assert record["valves"]["1"]["stale"] is False
+    record = bound.to_record(NOW)
+    assert record.model == "msw.bound_run"
+    assert record.payload_sha256 == run.payload_sha256
+    assert record.valves["1"]["stale"] is False
+    assert record.host["warnings"] == list(bound.warnings)
+    assert any("does not exist (simulated run)" in w for w in record.host["warnings"])
 
 
 def test_a_run_for_another_machine_is_refused(run: Any) -> None:
@@ -248,7 +250,9 @@ def test_secrets_are_filled_and_only_their_source_recorded(
     bound = bind(run, host, simulate=True, claims=CLAIMS)
     assert bound.secret_filled("services")["lab"]["token"].reveal() == "s3cret"
     assert bound.secrets == {"lab_token": "env"}
-    assert "s3cret" not in repr(bound) and "s3cret" not in str(bound.record())
+    assert (
+        "s3cret" not in repr(bound) and "s3cret" not in bound.to_record(NOW).to_json()
+    )
 
 
 def test_a_stale_calibration_warns(tmp_path: Path) -> None:
@@ -404,3 +408,16 @@ def test_parse_host_set() -> None:
     assert parse_host_set(["services.lab.url=https://x?a=b"]) == {
         "services.lab.url": "https://x?a=b"
     }
+
+
+def test_a_port_rewarding_another_substance_than_its_valve_calibration_is_refused(
+    tmp_path: Path,
+) -> None:
+    machine = _machine()
+    machine["boxes"]["box"]["ports"][1]["reward"]["substance"] = "sucrose"
+    with pytest.raises(BindError) as info:
+        bind(_run(_tree(tmp_path, machine)), _host(), simulate=True, claims=CLAIMS)
+    assert info.value.problems == [
+        "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
+        "recalibrate the valve with that substance"
+    ]

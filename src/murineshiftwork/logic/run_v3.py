@@ -14,7 +14,10 @@ check proves on every baseline combination:
    the package declares for the run, and the ones a config level set), and a v2
    ``SetupConfig`` built from the bound devices, box and cameras. The v2 code then
    derives ports, stage, scale and camera arguments from that setup as it always
-   has; valve open times come from the bound fits.
+   has; valve open times come from the bound fits. A value under
+   ``settings.tasks.<task>`` (or the procedure's ``settings.procedures.<p>``) that
+   the table cannot carry back refuses the run (:func:`unmapped_settings`): the
+   task would never see it, while ``run.json`` would record it as in force.
 4. **Hooks** are named in schema 3 (``settings.hooks.<name>``) and found through the
    ``msw.hooks`` entry point group; ``enabled: false`` leaves one out.
 5. **Run-level settings (``-ts``):** ``-ts KEY=VALUE`` takes the v2 flat keys the
@@ -74,6 +77,27 @@ class PreparedRun:
     """The tree the run was resolved from, where its state is applied."""
     migrate: dict[str, Any] = field(default_factory=dict)
     """The map and alias table that translated the run: path and content hashes."""
+    state_dirty: bool | None = None
+    """Whether the tree's ``state/`` differed from its revision (None outside git)."""
+
+
+def data_dir(bound: Any, out_path: str = "") -> tuple[str, str]:
+    """Where a run's data goes on this host, and what chose it.
+
+    ``-o`` first (made absolute, as the record must name the folder whatever the
+    working dir), then the host's ``paths.data`` (the host file, or ``--host-set``),
+    then the v2 chain (``MSW_DATA_DIR``, the v2 machine file), named ``v2 default``.
+    ``msw run`` and ``msw cameras check/reset`` use the same order, so the camera
+    configs a check writes go where the run's do.
+    """
+    if out_path:
+        return str(Path(out_path).expanduser().resolve()), "-o"
+    if bound.paths.get("data"):
+        origin = "--host-set" if "paths.data" in bound.host_set else "host"
+        return bound.paths["data"], origin
+    from murineshiftwork.logic.machine_config import resolve_data_dir
+
+    return resolve_data_dir(), "v2 default"
 
 
 def _sha256(data: bytes) -> str:
@@ -89,29 +113,56 @@ def _file_ref(path: Path) -> Any:
     return FileRef(path=str(path), sha256=_sha256(path.read_bytes()))
 
 
-def tree_source(root: Path) -> Any:
-    """The tree's ``RunSource``: git revision and whether anything under ``root``
-    differs from it (untracked files and ``state/`` included: both change what
-    runs). Outside git, a plain directory with neither."""
+STATE_DIR: Final = "state"
+"""The tree's directory of state files, written by runs (``logic/state_v3.py``)."""
+
+
+def _git_dirty(root: Path, *pathspec: str) -> bool:
     import subprocess
 
-    from murineshiftwork.config import RunSource
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(root), *args],
+    return bool(
+        subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--", *pathspec],
             capture_output=True,
             text=True,
             check=True,
             timeout=30,
-        ).stdout
+        ).stdout.strip()
+    )
+
+
+def tree_source(root: Path) -> Any:
+    """The tree's ``RunSource``: git revision and whether anything under ``root``
+    other than ``state/`` differs from it (untracked files included). ``state/``
+    changes with every run that records state, so it would mark nearly every run
+    dirty; :func:`state_dirty` reports it, and the run carries ``state_revision``.
+    Outside git, a plain directory with neither."""
+    import subprocess
+
+    from murineshiftwork.config import RunSource
 
     try:
-        revision = git("rev-parse", "HEAD").strip()
-        dirty = bool(git("status", "--porcelain", "--", ".").strip())
+        revision = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout.strip()
+        dirty = _git_dirty(root, ".", f":(exclude){STATE_DIR}")
     except (OSError, subprocess.SubprocessError):
         return RunSource(kind="dir")
     return RunSource(kind="git", revision=revision, dirty=dirty)
+
+
+def state_dirty(root: Path) -> bool | None:
+    """Whether the tree's ``state/`` differs from its git revision; None outside git."""
+    import subprocess
+
+    try:
+        return _git_dirty(root, STATE_DIR)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 class V3Config:
@@ -161,6 +212,7 @@ class V3Config:
             source=tree_source(self.root),
             labelled=True,
         )
+        self.state_dirty = state_dirty(self.root)
 
     def prepare(
         self,
@@ -204,6 +256,7 @@ class V3Config:
         overrides = run_overrides(self.bridge.table, task, task_settings)
         request = self.bridge.request(combo, overrides=overrides, files=self.files)
         run = self.bridge.resolve_combo(combo, request=request)
+        _refuse_unmapped(self.bridge.table, task, run)
         bound = bind(run, host, simulate=simulate, now=now, host_set=host_set)
         pkg = self.bridge.packages[task]
         host_paths = {"config": str(self.root), **bound.paths}
@@ -232,16 +285,25 @@ class V3Config:
             hooks,
             config_root=str(self.root),
             migrate=dict(self.migrate),
+            state_dirty=self.state_dirty,
         )
 
     def setup_camera_groups(
         self, setup: str, *, host: Any = None, host_set: Sequence[str] = ()
     ) -> list[Any]:
-        """The v2 camera groups of every camera ``setup`` uses, whatever the task.
+        """The v2 camera groups of every camera ``setup`` uses, whatever the task
+        (:meth:`setup_check`)."""
+        return self.setup_check(setup, host=host, host_set=host_set)[0]
+
+    def setup_check(
+        self, setup: str, *, host: Any = None, host_set: Sequence[str] = ()
+    ) -> tuple[list[Any], Any]:
+        """The v2 camera groups of every camera ``setup`` uses, and the bound run.
 
         Resolves a check run of the setup (machine and setup levels only, so no
         task, subject or ``by_task`` choice of cameras) and binds it without ports:
-        ``msw cameras reset`` needs each group's backend and units, not a session.
+        ``msw cameras reset`` needs each group's backend and units, not a session;
+        the bound run gives this host's paths (the data dir).
 
         Raises:
             RunV3Error: the setup is not in the tree.
@@ -274,7 +336,7 @@ class V3Config:
             package={},
             procedure=None,
         )
-        return v2_camera_groups(view)
+        return v2_camera_groups(view), bound
 
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""
@@ -306,6 +368,79 @@ class V3Config:
         return present
 
 
+def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
+    """The run's settings of ``task`` (``settings.tasks.<task>``, or its procedure's
+    ``settings.procedures.<p>``) that the alias table cannot carry to the v2 task
+    (for a procedure: to any task of the procedure).
+
+    The task reads v2 keys only, so such a value would be recorded in ``run.json``
+    as in force while the task never sees it (a typo, or a key the table does not
+    know yet). Each line names the key, where it was set, and the nearest key the
+    table does map.
+    """
+    from murineshiftwork.config.frozen import thaw
+
+    from murineshiftwork.logic.migrate.equivalence import alias_reach, reached
+    from murineshiftwork.logic.migrate.tree import leaves
+
+    procedure = table.procedure(task)
+    scope = f"procedures.{procedure}" if procedure else f"tasks.{task}"
+    # a procedure's settings serve every task of the procedure
+    readers = (
+        [t for t in table.tasks() if table.procedure(t) == procedure]
+        if procedure
+        else [task]
+    )
+    reaches = {t: alias_reach(table, t) for t in readers}
+    known = sorted(
+        {
+            r.removeprefix(scope + ".")
+            for reach in reaches.values()
+            for r in reach
+            if r.startswith(scope + ".")
+        }
+        | {
+            k
+            for t in readers
+            for k, a in table.entries(t).items()
+            if a.status != "dropped"
+        }
+    )
+    block: Any = thaw(run.settings) or {}
+    for part in scope.split("."):
+        block = block.get(part) if isinstance(block, Mapping) else None
+    out = []
+    for path, value in leaves(block or {}, tuple(scope.split("."))):
+        dotted = ".".join(path)
+        if value == {} or any(
+            reached(table, t, dotted, reach) for t, reach in reaches.items()
+        ):
+            continue
+        rest = dotted.removeprefix(scope + ".")
+        out.append(
+            f"settings.{dotted} ({_where(run.provenance, dotted)}): "
+            f"no alias for {task}{_nearest(rest, known)}"
+        )
+    return out
+
+
+def _where(provenance: Mapping[str, Any], dotted: str) -> str:
+    source = provenance.get("/settings/" + dotted.replace(".", "/"))
+    if source is None:
+        return "?"
+    origin = source.file or source.origin or source.level or "?"
+    return f"{origin}:{source.line}" if source.line else str(origin)
+
+
+def _refuse_unmapped(table: Any, task: str, run: Any) -> None:
+    problems = unmapped_settings(table, task, run)
+    if problems:
+        raise RunV3Error(
+            "settings refused under --v3 (the task would not see them): "
+            + "; ".join(problems)
+        )
+
+
 def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]:
     """Return ``-ts KEY=VALUE`` strings as run-level settings of ``task``.
 
@@ -335,7 +470,8 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
             raise RunV3Error(f"-ts {key}: overlaps another -ts key")
         node[leaf] = value
     conv = convert_block(table, task, block)
-    problems = [f"{k}: no alias for {task}" for k in conv.unaliased]
+    known = sorted(k for k, a in table.entries(task).items() if a.status != "dropped")
+    problems = [f"{k}: no alias for {task}{_nearest(k, known)}" for k in conv.unaliased]
     problems += [
         f"{k}: derived at bind from {', '.join(a.raw.get('from') or ['the host'])}; "
         "set that in the config tree"
@@ -358,6 +494,13 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
     if procedure:
         return {"procedures": {procedure: conv.procedure}} if conv.procedure else {}
     return conv.settings
+
+
+def _nearest(key: str, known: Sequence[str]) -> str:
+    import difflib
+
+    close = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
+    return f"; nearest: {close[0]}" if close else ""
 
 
 def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -466,7 +609,14 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
         "payload_version": run.schema_version,
         "payload_sha256": run.payload_sha256,
         "bound_sha256": bound_sha256,
-        "source": run.source.model_dump(mode="json", exclude_none=True),
+        "source": {
+            **run.source.model_dump(mode="json", exclude_none=True),
+            **(
+                {"state_dirty": prepared.state_dirty}
+                if prepared.state_dirty is not None
+                else {}
+            ),
+        },
         "resolved_by": run.resolved_by,
         "run_id": str(run.run_id),
         "data_dir": {"path": prepared.data_dir, "from": prepared.data_from},

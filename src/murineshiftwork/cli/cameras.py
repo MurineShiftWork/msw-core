@@ -13,6 +13,7 @@ Exit codes: 0 every camera ready, 1 a camera missing or failed, 2 a config error
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -48,7 +49,7 @@ def _task_settings(task: str, config_dir: str, setup_config) -> dict:
     return resolved.settings
 
 
-def _session(setup: str, task: str, config_dir: str):
+def _session(setup: str, task: str, config_dir: str, out_path: str = ""):
     """The ``CameraSession`` of the groups a run of ``task`` on ``setup`` starts
     (every group without a task)."""
     from murineshiftwork.cli.evaluate import (
@@ -64,7 +65,7 @@ def _session(setup: str, task: str, config_dir: str):
     args: dict[str, Any] = {
         "config_dir": config_dir,
         "config_file_camera": "",
-        "out_path": resolve_data_dir(),
+        "out_path": resolve_data_dir(cli_override=out_path),
         "task": task,
     }
     _resolve_camera_groups(args, setup_config)
@@ -108,7 +109,6 @@ def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
     )
     from murineshiftwork.hardware.camera.session import CameraSession
     from murineshiftwork.logic.config.models import SetupConfig
-    from murineshiftwork.logic.machine_config import resolve_data_dir
     from murineshiftwork.logic.run_v3 import V3Config
 
     migrate = v3.get("v3_migrate") or os.environ.get("MSW_V3_MIGRATE", "")
@@ -117,25 +117,37 @@ def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
             "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
         )
     config = V3Config(v3["config_v3"], migrate, extra_files=v3.get("v3_files") or [])
-    args: dict[str, Any] = {
-        "config_dir": str(config.root),
-        "config_file_camera": "",
-        "out_path": resolve_data_dir(),
-        "task": task,
-    }
+    host_set = v3.get("host_set") or []
     if not task:
-        groups = config.setup_camera_groups(setup, host_set=v3.get("host_set") or [])
+        groups, bound = config.setup_check(setup, host_set=host_set)
+        args = _v3_args(config, task, bound, v3)
         _resolve_camera_groups(args, SetupConfig(name=setup, cameras=groups))
         return CameraSession(args["camera_groups"])
     prepared = config.prepare(
-        setup,
-        subject or "_test_subject",
-        task,
-        simulate=True,
-        host_set=v3.get("host_set") or [],
+        setup, subject or "_test_subject", task, simulate=True, host_set=host_set
     )
+    args = _v3_args(config, task, prepared.bound, v3)
     _resolve_camera_groups(args, prepared.setup)
     return _task_session(args, dict(prepared.settings))
+
+
+def _v3_args(config: Any, task: str, bound: Any, v3: dict[str, Any]) -> dict:
+    """The run arguments the camera code reads; the data dir as a run picks it."""
+    from murineshiftwork.logic.run_v3 import data_dir
+
+    out_path, origin = data_dir(bound, v3.get("out_path") or "")
+    if origin == "v2 default":
+        logging.warning(
+            "no paths.data in the host file and no -o: camera configs go to %s "
+            "(v2 default)",
+            out_path,
+        )
+    return {
+        "config_dir": str(config.root),
+        "config_file_camera": "",
+        "out_path": out_path,
+        "task": task,
+    }
 
 
 def _report(session) -> list[dict[str, Any]]:
@@ -241,7 +253,7 @@ def check_cameras(
                     "config_dir not set: run 'msw init <config_dir>', set "
                     "MSW_CONFIG_DIR, or pass -cd"
                 )
-            session = _session(setup, task, cfg)
+            session = _session(setup, task, cfg, (v3 or {}).get("out_path") or "")
         errors = [e for e in map(camera_group_file_error, session.groups) if e]
         if errors:
             raise _ConfigError("\n".join(errors))
@@ -312,6 +324,7 @@ def run_cameras_check(
     v3_migrate: str | None = None,
     v3_files: list[str] | None = None,
     host_set: list[str] | None = None,
+    out_path: str = "",
     **_,
 ) -> None:
     """Handler for ``msw cameras check``; the setup is positional or ``--setup``."""
@@ -333,6 +346,7 @@ def run_cameras_check(
         "v3_migrate": v3_migrate,
         "v3_files": v3_files,
         "host_set": host_set or [],
+        "out_path": out_path,
     }
     sys.exit(
         check_cameras(

@@ -178,7 +178,7 @@ def reset_cameras(
                     "config_dir not set: run 'msw init <config_dir>', set "
                     "MSW_CONFIG_DIR, or pass -cd"
                 )
-            groups = _session(setup, "", cfg).groups
+            groups = _session(setup, "", cfg, (v3 or {}).get("out_path") or "").groups
     except (_ConfigError, CameraConfigError, RunV3Error, ConfigError, BindError) as exc:
         return _config_error(out, str(exc), as_json)
     except ValidationError as exc:
@@ -242,6 +242,7 @@ def run_cameras_reset(
     v3_migrate: str | None = None,
     v3_files: list[str] | None = None,
     host_set: list[str] | None = None,
+    out_path: str = "",
     **_: Any,
 ) -> None:
     """Handler for ``msw cameras reset``."""
@@ -250,5 +251,6 @@ def run_cameras_reset(
         "v3_migrate": v3_migrate,
         "v3_files": v3_files,
         "host_set": host_set or [],
+        "out_path": out_path,
     }
     sys.exit(reset_cameras(setup, config_dir=config_dir, as_json=as_json, v3=v3))

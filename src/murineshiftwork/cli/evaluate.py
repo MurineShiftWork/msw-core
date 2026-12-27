@@ -927,7 +927,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     derives ports, stage, scale and camera arguments from the setup built from it.
     """
     from murineshiftwork.logic.config.models import SubjectConfig
-    from murineshiftwork.logic.run_v3 import V3Config
+    from murineshiftwork.logic.run_v3 import V3Config, data_dir
 
     check_v3_args(args_dict)
     config = V3Config(
@@ -971,17 +971,10 @@ def evaluate_args_v3(args_dict: dict) -> dict:
 
     args_dict["config_dir"] = str(config.root)
     # -o wins, as on v2; then the host file; then the v2 chain, named in a warning
-    if args_dict.get("out_path"):
-        # absolute, as the record must name the folder whatever the working dir
-        prepared.data_dir = str(Path(args_dict["out_path"]).expanduser().resolve())
-        prepared.data_from = "-o"
-    elif prepared.bound.paths.get("data"):
-        prepared.data_dir = prepared.bound.paths["data"]
-        prepared.data_from = (
-            "--host-set" if "paths.data" in prepared.bound.host_set else "host"
-        )
-    else:
-        prepared.data_dir, prepared.data_from = resolve_data_dir(), "v2 default"
+    prepared.data_dir, prepared.data_from = data_dir(
+        prepared.bound, args_dict.get("out_path") or ""
+    )
+    if prepared.data_from == "v2 default":
         logging.warning(
             "no paths.data in the host file and no -o: data goes to %s (v2 default)",
             prepared.data_dir,

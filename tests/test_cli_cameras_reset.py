@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Protocol, runtime_checkable
 
 import msw_plugin_api.camera as camera_api
@@ -298,11 +299,11 @@ def v3_tree(tmp_path, monkeypatch):
             self.root = tmp_path
             asked.append(f"migrate:{migrate}")
 
-        def setup_camera_groups(self, setup, **kw):
+        def setup_check(self, setup, **kw):
             asked.append(setup)
             if setup != "rig":
                 raise run_v3.RunV3Error(f"no setup {setup!r}")
-            return [
+            groups = [
                 CameraGroup(
                     name="behaviour", backend="flir_bonsai", units=[{"name": "top"}]
                 ),
@@ -313,6 +314,7 @@ def v3_tree(tmp_path, monkeypatch):
                     settings={"config": "ensemble.yaml"},
                 ),
             ]
+            return groups, SimpleNamespace(paths={}, host_set={})
 
     monkeypatch.setattr(run_v3, "V3Config", FakeV3)
     monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)

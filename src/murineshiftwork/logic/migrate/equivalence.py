@@ -212,6 +212,35 @@ def _dotted_keys(block: Any, prefix: str = "") -> frozenset[str]:
     return frozenset(out)
 
 
+def alias_reach(table: AliasTable, task: str) -> tuple[str, ...]:
+    """The settings paths (below ``settings.``) the alias table reads for ``task``:
+    every entry's ``to`` and ``from``; a procedure's ``procedures.<p>.settings.<k>``
+    is ``procedures.<p>.<k>`` there, as in a run's settings."""
+    out = set()
+    for alias in table.entries(task).values():
+        for path in [alias.to, *(alias.raw.get("from") or [])]:
+            if path and path.startswith("settings."):
+                out.add(path.removeprefix("settings."))
+            if path and path.startswith("procedures."):
+                parts = path.split(".")
+                out.add(".".join(["procedures", parts[1], *parts[3:]]))
+    return tuple(sorted(out))
+
+
+def reached(table: AliasTable, task: str, dotted: str, reach: Sequence[str]) -> bool:
+    """Whether a settings leaf (dotted, below ``settings.``) reaches the v2 task:
+    the table maps it (``to``), derives from it (``from``), or names it under the
+    task's block (a key dropped on purpose included)."""
+    if any(dotted == r or dotted.startswith(r + ".") for r in reach):
+        return True
+    procedure = table.procedure(task)
+    for prefix in (f"tasks.{task}.", f"procedures.{procedure}." if procedure else ""):
+        rest = dotted.removeprefix(prefix) if prefix else dotted
+        if rest != dotted and table.lookup_prefix(task, rest) is not None:
+            return True
+    return False
+
+
 class Equivalence:
     """Resolves records of a baseline against a migrated tree and compares them."""
 
@@ -498,27 +527,15 @@ class Equivalence:
             if value == {}:
                 continue
             dotted = ".".join(path)
-            if not any(dotted == r or dotted.startswith(r + ".") for r in reach):
-                rest = dotted.removeprefix(f"tasks.{task}.")
-                if rest != dotted and self.table.lookup_prefix(task, rest):
-                    continue
+            if not reached(self.table, task, dotted, reach):
                 self.report_unreached(task, dotted)
 
     def report_unreached(self, task: str, path: str) -> None:
         self._unreached_paths[task].add(path)
 
     def _reach(self, task: str) -> tuple[str, ...]:
-        if task in self._reach_cache:
-            return self._reach_cache[task]
-        out = set()
-        for alias in self.table.entries(task).values():
-            for path in [alias.to, *(alias.raw.get("from") or [])]:
-                if path and path.startswith("settings."):
-                    out.add(path.removeprefix("settings."))
-                if path and path.startswith("procedures."):
-                    parts = path.split(".")
-                    out.add(".".join(["procedures", parts[1], *parts[3:]]))
-        self._reach_cache[task] = tuple(sorted(out))
+        if task not in self._reach_cache:
+            self._reach_cache[task] = alias_reach(self.table, task)
         return self._reach_cache[task]
 
     # ---------------------------------------------------------------- matching
