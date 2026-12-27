@@ -40,7 +40,7 @@ def run_cli(*args):
         sys.exit(1)
     except Exception as exc:
         if _is_refusal(args_dict, exc):
-            logging.error("msw run refused: %s", exc)
+            logging.error("msw %s refused: %s", args_dict.get("command", ""), exc)
             sys.exit(1)
         # Log, not re-raise: the root logger writes to the console and the central CLI log, so
         # the traceback lands in both once (an uncaught exception reaches the console only).
@@ -87,13 +87,15 @@ def _refusals() -> tuple[type[BaseException], ...]:
 def _is_refusal(args_dict: dict, exc: BaseException) -> bool:
     """A refusal before anything ran: one line, no traceback.
 
-    Besides the schema 3 refusals, a camera failing preflight under the ``raise``
-    policy (any run): nothing has recorded yet, and the per-camera lines say why.
+    Besides the schema 3 refusals, a v2 command pointed at a schema 3 tree, and a
+    camera failing preflight under the ``raise`` policy (any run): nothing has
+    recorded yet, and the per-camera lines say why.
     """
     from murineshiftwork.cli.evaluate import V3ArgsError
     from murineshiftwork.hardware.camera.session import CameraStartError
+    from murineshiftwork.logic.config.io import Schema3TreeError
 
-    if isinstance(exc, V3ArgsError):
+    if isinstance(exc, V3ArgsError | Schema3TreeError):
         return True
     if isinstance(exc, CameraStartError) and exc.phase == "preflight":
         return True
@@ -101,8 +103,64 @@ def _is_refusal(args_dict: dict, exc: BaseException) -> bool:
     return v3 and isinstance(exc, _refusals())
 
 
+#: v2 commands that write config files, by command and subcommand (None: all)
+_V2_WRITERS: dict[str, frozenset[str] | None] = {
+    "init": None,
+    "setup": frozenset({"create", "rename"}),
+    "subject": frozenset({"add", "rename", "remove"}),
+    "config": frozenset({"upgrade", "migrate-subjects"}),
+    "tasks": frozenset({"init-configs"}),
+    "configs": frozenset({"archive"}),
+}
+#: v2 commands that read the v2 layout only (``run`` without ``--v3``)
+_V2_READERS: dict[str, frozenset[str] | None] = {
+    "run": None,
+    "config": frozenset({"validate", "show"}),
+    "doctor": None,
+    "action": None,
+    "calibration": frozenset({"plot"}),
+}
+
+
+def _named(table: dict[str, frozenset[str] | None], args_dict: dict) -> bool:
+    command = args_dict.get("command")
+    if command not in table:
+        return False
+    subs = table[command]
+    # most commands name it subcommand; calibration names it action
+    sub = args_dict.get("subcommand", args_dict.get("action"))
+    return subs is None or sub in subs
+
+
+def _check_v2_tree(args_dict: dict) -> None:
+    """Refuse a v2 command on a schema 3 tree, before it reads or writes anything.
+
+    Raises:
+        Schema3TreeError: one line naming the tree.
+    """
+    from murineshiftwork.logic.config.io import refuse_v2_reader, refuse_v2_writer
+    from murineshiftwork.logic.machine_config import resolve_config_dir
+
+    if args_dict.get("command") == "run" and args_dict.get("config_v3") is not None:
+        return
+    writer = _named(_V2_WRITERS, args_dict)
+    if not writer and not _named(_V2_READERS, args_dict):
+        return
+    if args_dict.get("command") == "init":
+        config_dir = str(args_dict.get("config_dir") or "")
+    else:
+        config_dir = resolve_config_dir(cli_override=args_dict.get("config_dir") or "")
+    if not config_dir:
+        return
+    if writer:
+        refuse_v2_writer(config_dir)
+    else:
+        refuse_v2_reader(config_dir)
+
+
 def _dispatch(args_dict: dict) -> int:
     """Evaluate run arguments (``run`` only), then call the command."""
+    _check_v2_tree(args_dict)
     # Only `run` needs the hardware/subject/task context built by evaluate_args.
     # All other commands - built-ins (init, setup, ...) and plugin subcommands
     # registered via the msw.cli entry-point group (e.g. `oe`) - dispatch

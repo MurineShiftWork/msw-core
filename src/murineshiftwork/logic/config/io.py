@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -57,9 +58,55 @@ def _refuse_schema3(raw: dict, path: Path) -> None:
         )
 
 
+_SCHEMA3_LINE = re.compile(r"^schema_version:[ \t]*3[ \t]*(#.*)?$", re.MULTILINE)
+
+
+def is_schema3_tree(config_dir: str | Path) -> bool:
+    """Whether ``config_dir`` is a schema 3 config tree: it has ``machines/``, or a
+    setup or subject file declares ``schema_version: 3``.
+
+    The one place v2 code tells the two layouts apart; a stray schema 3 file is
+    enough, since a v2 command would misread it or write next to it.
+    """
+    root = Path(config_dir)
+    if not str(config_dir) or not root.is_dir():
+        return False
+    if (root / "machines").is_dir():
+        return True
+    for sub in ("setups", "subjects"):
+        for path in sorted((root / sub).glob("*.yaml")):
+            try:
+                with path.open(encoding="utf-8", errors="replace") as f:
+                    head = f.read(4096)
+            except OSError:
+                continue
+            if _SCHEMA3_LINE.search(head):
+                return True
+    return False
+
+
+class Schema3TreeError(ValueError):
+    """A v2 command was pointed at a schema 3 config tree."""
+
+
+def refuse_v2_writer(config_dir: str | Path) -> None:
+    """Refuse a command that writes v2 files into a schema 3 tree."""
+    if is_schema3_tree(config_dir):
+        raise Schema3TreeError(
+            f"{config_dir} is a schema 3 config tree; this command writes v2 files. "
+            "Use the schema 3 tools (msw config ... --v3)"
+        )
+
+
+def refuse_v2_reader(config_dir: str | Path) -> None:
+    """Refuse a command that reads v2 files only, on a schema 3 tree."""
+    if is_schema3_tree(config_dir):
+        raise Schema3TreeError(f"{config_dir} is a schema 3 config tree: use --v3")
+
+
 def _refuse_schema3_tree(config_dir: str | Path) -> None:
-    """Refuse to seed a v2 file into a schema 3 tree (it has ``machines/``)."""
-    if (Path(config_dir) / "machines").is_dir():
+    """Refuse to seed a v2 file into a schema 3 tree."""
+    if is_schema3_tree(config_dir):
         raise Schema3WriteError(
             f"{config_dir} is a schema 3 config tree: a v2 file is not created in it."
         )
