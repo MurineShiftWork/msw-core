@@ -24,6 +24,11 @@ of touching files, so a task needs no change to run under ``--v3``:
   reward, ``measured_at`` with its zone and ``provenance: {source: procedure,
   run_id}``. The v2 quality check and its ``force`` override apply unchanged.
 
+**Simulated runs** (``--simulate``) record their updates like any run, so the path is
+exercised, but never apply them: a simulated session must not move a real subject's
+level or a valve's calibration. ``state_apply`` reports every update as not applied,
+with the reason. This differs from v2 on purpose: v2 simulated runs wrote state.
+
 Applying at the end, not per save, is the design of the state records: the run's
 updates are one batch, decided once per path against the state the run started
 from (``output/state_apply.py``).
@@ -77,6 +82,7 @@ class StateRecorder:
         self._lock = threading.Lock()
         self._finished = False
         self._config_root = prepared.config_root or None
+        self.simulated = bool(getattr(prepared.bound, "simulated", False))
         self.connector: Any = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -115,6 +121,19 @@ class StateRecorder:
             updates = list(self._updates)
         if not updates:
             return {}
+        if self.simulated:
+            from murineshiftwork.session_model.state import NotApplied, StateApply
+
+            log.info(
+                "Schema 3 state: %d update(s) recorded, not applied (simulated run)",
+                len(updates),
+            )
+            return StateApply(
+                not_applied=[
+                    NotApplied(update_uuid=u.update_uuid, reason="simulated run")
+                    for u in updates
+                ]
+            ).model_dump(mode="json")
         if self.connector is None:
             log.error(
                 "%d schema 3 state update(s) made before the session existed were "

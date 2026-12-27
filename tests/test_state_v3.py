@@ -83,8 +83,8 @@ def _tree(root: Path) -> Path:
     return root
 
 
-@pytest.fixture
-def recorder(tmp_path: Path):
+@pytest.fixture(params=[False])
+def recorder(tmp_path: Path, request):
     root = _tree(tmp_path / "tree")
     run = resolve(
         load_config(root).document,
@@ -94,7 +94,7 @@ def recorder(tmp_path: Path):
     ).run
     prepared = SimpleNamespace(
         run=run,
-        bound=SimpleNamespace(boxes=thaw(run.boxes)),
+        bound=SimpleNamespace(boxes=thaw(run.boxes), simulated=request.param),
         config_root=str(root),
     )
     session = tmp_path / "session"
@@ -270,3 +270,14 @@ def test_a_forced_calibration_without_points_is_not_recorded(recorder, monkeypat
     monkeypatch.setattr(ValveCalibration, "check_quality", lambda self: (False, "none"))
     assert config_io.update_valve_calibration("x", "s", 1, cal, force=True) is False
     assert not recorder.connector.path("state").exists()
+
+
+@pytest.mark.parametrize("recorder", [True], indirect=True)
+def test_a_simulated_run_records_but_does_not_apply(recorder):
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 7}})
+    assert len(_lines(recorder)) == 1
+    record = recorder.finish()
+    assert not record["applied"]
+    assert {n["reason"] for n in record["not_applied"]} == {"simulated run"}
+    tree = Path(recorder.connector.config_root)
+    assert "level: 3" in (tree / "state" / "s.yaml").read_text()
