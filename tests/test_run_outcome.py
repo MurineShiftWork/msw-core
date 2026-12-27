@@ -1,0 +1,67 @@
+"""``run_outcome``: the exit code and the session YAML's ``outcome`` block."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from murineshiftwork.hardware.camera import session as cam
+from murineshiftwork.logic import run_outcome as ro
+
+
+def _cams(monkeypatch, recorded, lost, video=True):
+    monkeypatch.setattr(cam, "run_recorded_cameras", lambda: list(recorded))
+    monkeypatch.setattr(cam, "run_lost_cameras", lambda: list(lost))
+    monkeypatch.setattr(cam, "run_requested_video", lambda: video)
+
+
+CTX = SimpleNamespace(camera_failure="continue", simulate=False, task_settings={})
+
+
+@pytest.mark.parametrize(
+    ("recorded", "lost", "stopped", "code", "result"),
+    [
+        (["g/a", "g/b"], [], False, 0, "ok"),
+        (["g/a"], ["g/b"], False, 4, "partial_cameras"),
+        ([], ["g/a", "g/b"], False, 3, "degraded"),
+        (["g/a"], ["g/b"], True, 130, "stopped"),
+    ],
+)
+def test_the_outcome_of_a_video_run(monkeypatch, recorded, lost, stopped, code, result):
+    _cams(monkeypatch, recorded, lost)
+    out = ro.run_outcome(CTX, ["group"], stopped=stopped)
+    assert (out["exit_code"], out["result"]) == (code, result)
+    assert out["cameras"] == {"policy": "continue", "recorded": recorded, "lost": lost}
+
+
+def test_a_run_without_video_or_simulated_is_ok(monkeypatch):
+    _cams(monkeypatch, [], ["g/a"], video=False)
+    assert ro.run_outcome(CTX, ["group"], stopped=False)["result"] == "ok"
+    _cams(monkeypatch, [], ["g/a"])
+    sim = SimpleNamespace(**{**vars(CTX), "simulate": True})
+    assert ro.run_outcome(sim, ["group"], stopped=False)["exit_code"] == 0
+
+
+def test_the_outcome_is_in_the_session_yaml_before_the_post_hooks(
+    monkeypatch, tmp_path
+):
+    from murineshiftwork.logic import task_process as tpm
+
+    _cams(monkeypatch, ["g/a"], ["g/b"])
+    path = tmp_path / "s.msw.session.yaml"
+    tp = tpm.TaskProcess.__new__(tpm.TaskProcess)
+    tp.session_paths = {"session_file_path": str(tmp_path / "s")}
+    tp.input_kwargs = {"run_context": CTX, "camera_groups": ["group"]}
+    tp._record_outcome("complete")
+    out = yaml.safe_load(path.read_text())["outcome"]
+    assert (out["status"], out["exit_code"], out["result"]) == (
+        "complete",
+        4,
+        "partial_cameras",
+    )
+    tp._record_outcome("aborted")
+    out = yaml.safe_load(path.read_text())["outcome"]
+    assert (out["exit_code"], out["result"]) == (1, "aborted")
+    assert out["cameras"]["lost"] == ["g/b"]
