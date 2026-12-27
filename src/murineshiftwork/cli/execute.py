@@ -33,11 +33,12 @@ from murineshiftwork.logic.task_process import (
 )
 
 #: ``msw run`` exit code: the task completed, but recorded no camera although it
-#: asked for video (``camera_failure: continue`` let it go on)
+#: asked for video (``camera_failure: continue`` let it go on, or every camera failed
+#: after it started)
 EXIT_DEGRADED = 3
 
 #: ``msw run`` exit code: the task completed with video, but some requested camera
-#: did not record while at least one did (``camera_failure: continue``)
+#: did not record, or failed while recording, while at least one did
 EXIT_PARTIAL_CAMERAS = 4
 
 #: ``msw run`` exit code: the operator ended the run (Ctrl-C), wherever it landed:
@@ -300,9 +301,13 @@ def _setup_lock(ctx: RunContext, camera_groups: list | None):
 
 def _run_exit_code(ctx: RunContext, args_dict: dict) -> int:
     """``EXIT_STOPPED`` when the operator ended the run, whatever the cameras did;
-    ``EXIT_DEGRADED`` when the run should have recorded video, the camera failure
-    policy let it go on, and no camera recorded; ``EXIT_PARTIAL_CAMERAS`` when some
-    camera recorded and another requested one did not; else 0.
+    ``EXIT_DEGRADED`` when the run should have recorded video and no camera recorded;
+    ``EXIT_PARTIAL_CAMERAS`` when some camera recorded and another requested one did
+    not; else 0.
+
+    Under ``camera_failure: raise`` a camera that fails at preflight or start ends the
+    run there; one that fails after the start (while recording, or at the stop) is
+    lost all the same, and the exit code says so under either policy.
 
     The run asked for video when the task setting ``record_video`` is on or a camera
     session of the task holds a ``with_video`` group: a task that records video by
@@ -320,22 +325,25 @@ def _run_exit_code(ctx: RunContext, args_dict: dict) -> int:
         return 0
     if not (ctx.task_settings.get("record_video") or run_requested_video()):
         return 0
-    if ctx.camera_failure != "continue" or not args_dict.get("camera_groups"):
+    if not args_dict.get("camera_groups"):
         return 0
+    lost = run_lost_cameras()
+    policy = ctx.camera_failure or "raise"
     if run_recorded_cameras():
-        lost = run_lost_cameras()
         if not lost:
             return 0
         logging.warning(
-            "Completed with partial camera loss (camera_failure=continue); "
-            "cameras that did not record: %s; exit code %d",
+            "Completed with partial camera loss (camera_failure=%s); "
+            "cameras that did not record fully: %s; exit code %d",
+            policy,
             ", ".join(lost),
             EXIT_PARTIAL_CAMERAS,
         )
         return EXIT_PARTIAL_CAMERAS
     logging.warning(
-        "Completed degraded: the task asked for video but no camera recorded "
-        "(camera_failure=continue); exit code %d",
+        "Completed degraded: the task asked for video but no camera recorded fully "
+        "(camera_failure=%s); exit code %d",
+        policy,
         EXIT_DEGRADED,
     )
     return EXIT_DEGRADED
