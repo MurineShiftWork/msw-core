@@ -806,3 +806,130 @@ def test_target_host_relpath_from_a_windows_host(session_paths):
     assert target.host_relpath == str(session_paths["session_folder_relative"])
     assert "\\" not in target.relpath
     assert target.relpath.startswith(str(PurePosixPath(target.host_relpath).parent))
+
+
+# --- health while recording ---
+
+
+class WatchedBackend(FakeBackend):
+    """A fake backend with ``health``: ``sick`` maps a camera to its error now."""
+
+    sick: dict[str, str] = {}
+
+    def health(self):
+        self.calls.append(("health",))
+        return [
+            UnitResult(
+                name=u.name,
+                ok=u.name not in self.sick,
+                state="failed" if u.name in self.sick else UNIT_RECORDING,
+                error=self.sick.get(u.name, ""),
+                error_code="camera_error" if u.name in self.sick else "",
+            )
+            for u in self.units
+        ]
+
+
+@pytest.fixture
+def watched(monkeypatch):
+    WatchedBackend.sick = {}
+    monkeypatch.setattr(camera_session, "HEALTH_INTERVAL_S", 3600.0)  # checks by hand
+    eps = [_EntryPoint("flir_bonsai", lambda: WatchedBackend("video_flir"))]
+    monkeypatch.setattr(
+        "msw_plugin_api.camera.entry_points",
+        lambda group: eps if group == "msw.camera" else [],
+    )
+
+
+def _recording(session_paths) -> CameraSession:
+    cams = CameraSession([behaviour()], policy="continue")
+    cams.open()
+    cams.start(session_paths)
+    return cams
+
+
+def test_a_camera_that_stalls_and_recovers_is_warned_and_recorded(
+    session_paths, watched, caplog
+):
+    cams = _recording(session_paths)
+    WatchedBackend.sick = {"back": "no new frames for 6.0 s"}
+    cams.check_health()
+    cams.check_health()  # still failing: no second warning within HEALTH_REPEAT_S
+    WatchedBackend.sick = {}
+    cams.check_health()
+    cams.stop()
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert (
+        lines.count(
+            "Camera behaviour/back is failing while recording: no new frames for 6.0 s"
+        )
+        == 1
+    )
+    assert any("behaviour/back recovered" in m for m in lines)
+    unit = next(u for u in cams.record().groups[0].units if u.name == "back")
+    [problem] = unit.extra["health"]["problems"]
+    assert problem["error"] == "no new frames for 6.0 s"
+    assert problem["seconds"] is not None and not problem.get("open_at_stop")
+    assert unit.ok and cams.lost_cameras() == []
+
+
+def test_a_camera_still_failing_at_stop_is_lost(session_paths, watched):
+    cams = _recording(session_paths)
+    WatchedBackend.sick = {"back": "acquisition is failed (died)"}
+    cams.check_health()
+    cams.stop()
+    assert cams.lost_cameras() == ["behaviour/back"]
+    group = cams.record().groups[0]
+    back = next(u for u in group.units if u.name == "back")
+    assert not back.ok and back.error == "acquisition is failed (died)"
+    assert back.extra["health"]["problems"][0]["open_at_stop"] is True
+    assert group.status == "partial"
+
+
+def test_the_watch_runs_in_its_own_thread_and_ends_before_the_stop(
+    session_paths, watched, monkeypatch
+):
+    monkeypatch.setattr(camera_session, "HEALTH_INTERVAL_S", 0.01)
+    cams = _recording(session_paths)
+    fake = FakeBackend.instances[-1]
+    deadline = 200
+    while ("health",) not in fake.calls and deadline:
+        import time
+
+        time.sleep(0.01)
+        deadline -= 1
+    cams.stop()
+    after_stop = fake.calls[fake.calls.index(("stop", "completed")) :]
+    assert ("health",) not in after_stop
+    assert cams._watch_thread is None
+
+
+def test_a_backend_without_health_is_not_watched(session_paths):
+    cams = CameraSession([behaviour()])
+    cams.open()
+    cams.start(session_paths)
+    assert cams._watch_thread is None
+    cams.stop()
+
+
+def test_cameras_stop_before_the_post_task_hooks(monkeypatch):
+    from murineshiftwork.logic import task_process as tp_mod
+
+    order: list[str] = []
+    monkeypatch.setattr(
+        camera_session,
+        "stop_run_sessions",
+        lambda reason: order.append(f"cameras:{reason}"),
+    )
+    monkeypatch.setattr(
+        tp_mod, "run_post_hooks", lambda hooks, ctx: order.append("hooks")
+    )
+    tp = tp_mod.TaskProcess.__new__(tp_mod.TaskProcess)
+    tp._hook_ctx, tp._post_hooks = object(), []
+    tp.task_runner, tp.session_paths, tp.input_kwargs = None, None, {}
+    tp._stop_requested = False
+    tp.exit_safely = lambda: order.append("exit")
+    tp._end_status = lambda *a: "complete"
+    tp.__exit__(None, None, None)
+    assert order == ["cameras:completed", "hooks", "exit"]

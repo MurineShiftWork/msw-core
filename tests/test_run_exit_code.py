@@ -140,12 +140,25 @@ def test_a_task_asking_for_video_without_the_setting_is_degraded(monkeypatch, tm
     [
         {"record_video": False, "group": ALWAYS},
         {"record_video": None, "group": ALWAYS},
-        {"policy": "raise"},
     ],
-    ids=["no-video", "no-setting", "raise"],
+    ids=["no-video", "no-setting"],
 )
-def test_only_video_runs_under_continue_are_degraded(monkeypatch, tmp_path, kw):
+def test_only_runs_asking_for_video_are_degraded(monkeypatch, tmp_path, kw):
     assert _run(monkeypatch, tmp_path, cameras_ok=False, **kw) == 0
+
+
+def test_a_camera_lost_after_the_start_counts_under_raise_too(monkeypatch, tmp_path):
+    # raise ends a run at preflight or start; a camera lost later is reported
+    code = _run(
+        monkeypatch,
+        tmp_path,
+        cameras_ok=True,
+        group=TWO,
+        bad=("right",),
+        bad_phase="stop",
+        policy="raise",
+    )
+    assert code == execute.EXIT_PARTIAL_CAMERAS
 
 
 @pytest.mark.parametrize("phase", ["preflight", "start", "stop"])

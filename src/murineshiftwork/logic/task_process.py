@@ -612,6 +612,13 @@ class TaskProcess:
         post_exc = None
         task_exc = getattr(self.task_runner, "exception", None)
         try:
+            # cameras stop before the post-task hooks, so a hook pushing the session
+            # folder carries the cameras' outcome
+            from murineshiftwork.hardware.camera.session import stop_run_sessions
+
+            stop_run_sessions(
+                "completed" if exc_type is None and task_exc is None else "aborted"
+            )
             if self._hook_ctx is not None:
                 try:
                     run_post_hooks(self._post_hooks, self._hook_ctx)

@@ -23,6 +23,16 @@ the session applies the run's failure policy:
 
 An exception escaping a backend counts as every camera of that group failing.
 
+**While recording**, a backend with ``health()`` (the optional
+``HealthCheckingCameraBackend`` of ``msw-plugin-api``) is asked every
+``HEALTH_INTERVAL_S`` from a thread of the session's own. A camera that turns
+unhealthy is logged as a warning at once and every ``HEALTH_REPEAT_S`` while it
+stays so; its recovery is logged too. The watch never stops the task: it reports.
+Each camera's problems go into its unit record (``extra.health``), and a camera
+still unhealthy at the last check before ``stop`` counts as failed, so the session's
+lost cameras, the group status and the exit code show it. The watch ends, and its
+thread is joined, before any group is stopped.
+
 ``stop`` stops and closes every group even when one of them raises (a
 ``KeyboardInterrupt`` included), writes the record, then re-raises the first such
 exception.
@@ -41,6 +51,8 @@ says so.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
@@ -77,6 +89,11 @@ log = logging.getLogger(__name__)
 POLICY_RAISE = "raise"
 POLICY_CONTINUE = "continue"
 POLICIES = (POLICY_RAISE, POLICY_CONTINUE)
+
+#: seconds between health checks of recording cameras
+HEALTH_INTERVAL_S = 5.0
+#: seconds between repeated warnings for a camera that stays unhealthy
+HEALTH_REPEAT_S = 60.0
 
 #: name and backend of the stand-in group of a simulated session
 SIMULATED_GROUP = "simulated"
@@ -157,6 +174,19 @@ def unit_specs(group: CameraGroup) -> list[CameraUnitSpec]:
 
 
 @dataclass
+class _Health:
+    """One camera's health over a session, as the watch saw it."""
+
+    problems: list[dict[str, Any]] = field(default_factory=list)
+    bad_since: float | None = None  # monotonic start of the open problem
+    warned_at: float = 0.0
+    checks: int = 0
+
+    def as_record(self) -> dict[str, Any]:
+        return {"checks": self.checks, "problems": list(self.problems)}
+
+
+@dataclass
 class _GroupRun:
     """One group's state within a session."""
 
@@ -176,6 +206,8 @@ class _GroupRun:
     acqdir: str = ""
     basename: str = ""
     record: CameraGroupRecord = field(default_factory=CameraGroupRecord)
+    #: per camera: problems seen by the health watch, and the open one if any
+    health: dict[str, _Health] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -235,6 +267,9 @@ class CameraSession:
         self._stopping = False  # stop was called: start nothing more
         self._closed = False  # every group stopped and closed
         self._host_folder: str = ""
+        self._watch_stop = threading.Event()
+        self._watch_thread: threading.Thread | None = None
+        self._health_lock = threading.Lock()
         self.simulated = simulated
         #: the session was asked for video (it holds a ``with_video`` group)
         self.requests_video = any(g.record == "with_video" for g in groups)
@@ -430,6 +465,110 @@ class CameraSession:
             raise
         self._write_record()
         self._enforce("start", failures)
+        self._start_watch()
+
+    # -- health watch ------------------------------------------------------
+
+    def _watched(self) -> list[_GroupRun]:
+        return [
+            r
+            for r in self._active()
+            if r.started
+            and not r.stopped
+            and callable(getattr(r.backend, "health", None))
+        ]
+
+    def _start_watch(self) -> None:
+        if self._watch_thread is not None or not self._watched():
+            return
+        self._watch_stop.clear()
+        self._watch_thread = threading.Thread(
+            target=self._watch, name="camera-health", daemon=True
+        )
+        self._watch_thread.start()
+
+    def _watch(self) -> None:
+        while not self._watch_stop.wait(HEALTH_INTERVAL_S):
+            self.check_health()
+
+    def check_health(self) -> None:
+        """Ask every recording group's backend once and log what changed."""
+        for run in self._watched():
+            try:
+                results = run.backend.health()  # type: ignore[union-attr]
+            except Exception as exc:  # noqa: BLE001 - the watch never ends the run
+                log.warning("camera group %s: health not read: %s", run.label, exc)
+                continue
+            now = time.monotonic()
+            with self._health_lock:
+                for result in results or []:
+                    self._note_health(run, result, now)
+
+    def _note_health(self, run: _GroupRun, r: UnitResult, now: float) -> None:
+        h = run.health.setdefault(r.name, _Health())
+        h.checks += 1
+        name = f"{run.label}/{r.name}"
+        if not r.ok:
+            if h.bad_since is None:
+                h.bad_since = h.warned_at = now
+                h.problems.append(
+                    {
+                        "error": r.error,
+                        "error_code": r.error_code,
+                        "at": ClockAnchor.now().wall_iso,
+                        "seconds": None,
+                        "extra": dict(r.extra or {}),
+                    }
+                )
+                log.warning("Camera %s is failing while recording: %s", name, r.error)
+            elif now - h.warned_at >= HEALTH_REPEAT_S:
+                h.warned_at = now
+                log.warning(
+                    "Camera %s still failing after %.0f s: %s",
+                    name,
+                    now - h.bad_since,
+                    r.error,
+                )
+            h.problems[-1]["last_error"] = r.error
+            return
+        if h.bad_since is not None:
+            h.problems[-1]["seconds"] = round(now - h.bad_since, 1)
+            log.warning("Camera %s recovered after %.0f s", name, now - h.bad_since)
+            h.bad_since = None
+
+    def _stop_watch(self) -> None:
+        """End the watch, then keep each camera's health in its unit record; a
+        camera still unhealthy counts as failed."""
+        thread, self._watch_thread = self._watch_thread, None
+        if thread is None:
+            return
+        self._watch_stop.set()
+        thread.join(timeout=HEALTH_INTERVAL_S + 30.0)
+        if thread.is_alive():
+            log.warning("camera health watch did not end; going on with the stop")
+        now = time.monotonic()
+        with self._health_lock:
+            for run in self._runs:
+                for name, h in run.health.items():
+                    rec = run.units.setdefault(name, CameraUnitRecord(name=name))
+                    if not h.problems:
+                        continue
+                    if h.bad_since is not None:
+                        last = h.problems[-1]
+                        last["seconds"] = round(now - h.bad_since, 1)
+                        last["open_at_stop"] = True
+                        run.failed.add(name)
+                        if not rec.error:
+                            rec.error = last.get("last_error") or last["error"]
+                            rec.error_code = last["error_code"] or "unhealthy"
+                    rec.extra["health"] = h.as_record()
+                    log.warning(
+                        "Camera %s/%s had %d problem(s) while recording%s",
+                        run.label,
+                        name,
+                        len(h.problems),
+                        " and was still failing at stop" if h.bad_since else "",
+                    )
 
     def stop(self, reason: str = "completed") -> None:
         """Stop every started group, finalise the peers, close the backends and
@@ -443,6 +582,7 @@ class CameraSession:
         if self._closed or not self._runs or self.simulated:
             return
         self._stopping = True
+        self._stop_watch()
         first: BaseException | None = None
         for run in self._runs:
             try:
@@ -711,6 +851,21 @@ _RUN_SESSIONS: list[CameraSession] = []
 def reset_run_sessions() -> None:
     """Forget the camera sessions of an earlier run in this process."""
     _RUN_SESSIONS.clear()
+
+
+def stop_run_sessions(reason: str) -> None:
+    """Stop every camera session of this run that is still recording.
+
+    ``TaskProcess`` calls it as the session ends, before the post-task hooks, so a
+    hook that reads the session folder (the labwatch push) finds the camera record
+    with the stop's outcome. A task's own ``stop`` afterwards does nothing. A
+    session whose stop raises is logged and the others are still stopped.
+    """
+    for session in list(_RUN_SESSIONS):
+        try:
+            session.stop(reason)
+        except Exception:  # noqa: BLE001 - the session end goes on
+            log.warning("camera session stop failed", exc_info=True)
 
 
 def run_recorded_cameras() -> list[str]:
