@@ -166,7 +166,7 @@ def test_task_process_starts_the_relay_when_a_server_is_configured(
 ):
     monkeypatch.setattr(
         "murineshiftwork.logic.machine_config.read_log_config",
-        lambda: {"log_url": "http://ingest.invalid", "log_bearer_token": "t"},
+        lambda: {"log_url": "https://ingest.invalid", "log_bearer_token": "t"},
     )
     started: list[dict] = []
 
@@ -188,7 +188,7 @@ def test_task_process_starts_the_relay_when_a_server_is_configured(
         require_bpod=False,
     )
     tp._start_relay()
-    assert started and started[0]["log_url"] == "http://ingest.invalid"
+    assert started and started[0]["log_url"] == "https://ingest.invalid"
     assert started[0]["bearer_token"] == "t"
     assert tp.input_kwargs["relay_queue"] is tp._relay_queue
     tp.exit_safely()
@@ -363,3 +363,36 @@ def test_the_v2_relay_config_is_not_read_during_a_schema_3_run(monkeypatch, tmp_
     assert machine_config.read_log_config()["log_url"] == "https://v2.invalid"
     monkeypatch.setattr(state_v3, "_ACTIVE", object())
     assert machine_config.read_log_config() == {"log_url": "", "log_bearer_token": ""}
+
+
+def test_task_process_relays_a_schema_3_run_to_its_bound_service(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "murineshiftwork.logic.machine_config.read_log_config",
+        lambda: {"log_url": "https://v2.invalid", "log_bearer_token": "v2"},
+    )
+    started: list[dict] = []
+
+    class FakeRelay:
+        def __init__(self, queue, log_url, **kwargs):
+            started.append({"log_url": log_url, **kwargs})
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(relay_mod, "TrialRelay", FakeRelay)
+    tp = TaskProcess(
+        serial_port_bpod=None,
+        out_path=str(tmp_path / "data"),
+        subject="_test_subject",
+        task="demo_task",
+        auto_init=False,
+        auto_start=False,
+        require_bpod=False,
+    )
+    tp.input_kwargs["v3_prepared"] = _prepared(
+        {"logagent": {"url": "https://lab.invalid", "token": _Secret("t3")}}
+    )
+    tp._start_relay()
+    assert started[-1]["log_url"] == "https://lab.invalid"
+    assert started[-1]["bearer_token"] == "t3"
+    tp.exit_safely()

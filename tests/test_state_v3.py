@@ -144,6 +144,7 @@ def test_v2_state_calls_are_recorded_then_applied_to_the_tree(recorder, tmp_path
 def test_a_calibration_becomes_the_valves_schema_3_record(recorder):
     cal = ValveCalibration(updated="2026-12-01T09:00:00", points=POINTS)
     assert config_io.update_valve_calibration("ignored", "s", 2, cal) is True
+    assert config_io.last_calibration_refusal() == ""
     [line] = _lines(recorder)
     assert line["target"] == {"kind": "box", "name": "box", "id": "rig"}
     assert line["path"] == "/valves/2/calibration"
@@ -301,6 +302,7 @@ def test_a_negative_volume_is_refused_with_the_reason(recorder, caplog):
     assert recorder._calibration_record("1", cal) == (None, reason)
     assert config_io.update_valve_calibration("x", "s", 1, cal, force=True) is False
     assert recorder.last_refusal == reason
+    assert config_io.last_calibration_refusal() == reason
     assert reason in caplog.text
     assert not recorder.connector.path("state").exists()
 

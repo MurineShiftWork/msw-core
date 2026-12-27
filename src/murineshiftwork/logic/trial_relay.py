@@ -112,7 +112,8 @@ def relay_target(input_kwargs: Mapping[str, Any]) -> RelayTarget | None:
         from murineshiftwork.logic.machine_config import read_log_config
 
         cfg = read_log_config()
-        url, token = str(cfg["log_url"] or ""), str(cfg["log_bearer_token"] or "")
+        url = str(cfg.get("log_url") or "")
+        token = str(cfg.get("log_bearer_token") or "")
         source = "machine config"
     if not url:
         return None

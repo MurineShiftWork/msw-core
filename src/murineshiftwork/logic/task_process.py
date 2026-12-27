@@ -823,19 +823,19 @@ class TaskProcess:
         return "complete"
 
     def _start_relay(self) -> None:
-        from murineshiftwork.logic.machine_config import read_log_config
+        from murineshiftwork.logic.trial_relay import relay_target
 
-        log_cfg = read_log_config()
-        log_url = log_cfg["log_url"]
-        if not log_url:
+        # a schema 3 run: its bound logagent service; v2: the machine config
+        target = relay_target(self.input_kwargs)
+        if target is None:
             return
+        log_url, bearer_token = target.url, target.token
 
         import multiprocessing
         from datetime import datetime
 
         from murineshiftwork.logic.trial_relay import TrialRelay
 
-        bearer_token = log_cfg["log_bearer_token"]
         self._relay_queue = multiprocessing.Queue(maxsize=500)
         setup = _ctx_field(self.input_kwargs, "setup_name", "setup")
         session_start_payload = {
