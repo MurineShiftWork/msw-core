@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing
-import signal
 import urllib.request
 from datetime import UTC, datetime
 
@@ -57,7 +56,9 @@ class TrialRelay(multiprocessing.Process):
 
     def run(self) -> None:
         # Ctrl+C reaches every process in the console; the parent stops this one.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        from murineshiftwork.logic.interrupts import ignore_interrupts
+
+        ignore_interrupts()
         from murineshiftwork.logic.parent_watch import exit_with_parent
 
         exit_with_parent("msw-trial-relay")

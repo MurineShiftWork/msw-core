@@ -1,7 +1,6 @@
 import contextlib
 import json
 import logging
-import signal
 import threading
 import time
 import uuid
@@ -36,6 +35,7 @@ from murineshiftwork.logic.host_info import (
     _get_task_package,
     _resolve_msw_version,
 )
+from murineshiftwork.logic.interrupts import interrupts_raise, set_interrupt_handler
 from murineshiftwork.logic.log import (
     add_session_log_handler,
     patch_logging_levels,
@@ -162,7 +162,7 @@ def _guard_shutdown_from_ctrl_c() -> None:
         presses += 1
         left = FORCE_QUIT_PRESSES - presses
         if left <= 0:
-            signal.signal(signal.SIGINT, signal.default_int_handler)
+            interrupts_raise()
             raise KeyboardInterrupt
         logging.warning(
             "Still shutting down cleanly (saving data, closing hardware). "
@@ -170,7 +170,7 @@ def _guard_shutdown_from_ctrl_c() -> None:
             left,
         )
 
-    signal.signal(signal.SIGINT, _on_ctrl_c)
+    set_interrupt_handler(_on_ctrl_c)
 
 
 _session_yaml_lock = threading.Lock()
@@ -666,7 +666,7 @@ class TaskProcess:
                 self._stop_requested
                 and threading.current_thread() is threading.main_thread()
             ):
-                signal.signal(signal.SIGINT, signal.default_int_handler)
+                interrupts_raise()
         if post_exc is not None:
             raise post_exc
         if exc_type is None and task_exc is not None:
