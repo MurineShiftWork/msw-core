@@ -304,3 +304,10 @@ def test_a_serial_device_without_a_port_is_refused(run: Any) -> None:
             claims=CLAIMS,
             now=NOW,
         )
+
+
+def test_a_host_service_close_to_a_declared_one_names_it(run: Any) -> None:
+    bound = bind(
+        run, _host(services={"labb": {"url": "x"}}), simulate=True, claims=CLAIMS
+    )
+    assert any("did you mean 'lab'?" in w for w in bound.warnings)
