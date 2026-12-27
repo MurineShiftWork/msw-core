@@ -157,3 +157,52 @@ def test_a_tree_that_no_longer_loads_fails_unless_expected(tmp_path):
         make,
     )
     assert ok.ok
+
+
+class _FakeTree:
+    """A tree holding some setups; every run is refused with ``reason``."""
+
+    def __init__(self, setups, reason="no"):
+        self.setups, self.reason = set(setups), reason
+
+    def skip_reason(self, combo):
+        return None if combo["setup"] in self.setups else "setup not in the tree"
+
+    def request(self, combo, run_id=None):
+        from murineshiftwork.config import RunRequest
+
+        return RunRequest.session(combo["setup"], combo["subject"], combo["task"])
+
+    def resolve_combo(self, combo, run_id=None):
+        from murineshiftwork.config import ConfigError
+
+        raise ConfigError(self.reason)
+
+
+def _statuses(before, after, combos):
+    return [
+        d.skipped or d.diff.status for d in impact.diff_trees(before, after, combos)
+    ]
+
+
+def test_a_removed_run_is_now_refused_and_an_added_one_now_resolves():
+    combos = [A, B, {**A, "setup": "c"}]
+    assert _statuses(_FakeTree("ab"), _FakeTree("a"), combos) == [
+        "refused",
+        "now-refused",
+        "setup not in the tree",
+    ]
+    [_, added, _] = impact.diff_trees(_FakeTree("a"), _FakeTree("ab"), combos)
+    assert added.diff.status == "now-resolves" and "before:" in added.diff.error
+
+
+def test_an_edit_removing_a_run_fails_its_check():
+    diffs = impact.diff_trees(_FakeTree("ab"), _FakeTree("a"), [A, B])
+    result = impact.judge({"key": "k", "expect": {"runs": [{"setup": "x"}]}}, diffs)
+    assert not result.ok and "setup=b" in result.problems[0]
+
+
+def test_a_refusal_for_another_reason_is_a_change():
+    diffs = impact.diff_trees(_FakeTree("a", "old"), _FakeTree("a", "new"), [A])
+    assert diffs[0].diff.status == "changed"
+    assert "old -> new" in diffs[0].diff.error

@@ -103,22 +103,49 @@ class Resolved:
             raise found
         return found
 
+    def refusal(self, combo: Mapping[str, Any]) -> str:
+        """The refusal of ``combo`` on this tree, or ``""`` when it resolves."""
+        from murineshiftwork.config import ConfigError
+
+        try:
+            self(combo)
+        except ConfigError as exc:
+            return str(exc)
+        return ""
+
 
 def diff_trees(
     before: Equivalence | Resolved,
     after: Equivalence | Resolved,
     combos: Iterable[Mapping[str, Any]],
 ) -> list[ComboDiff]:
-    """Resolve every combination on both trees and compare the runs."""
-    from murineshiftwork.config.introspect import diff_runs
+    """Resolve every combination on both trees and compare the runs.
+
+    A combination one tree cannot hold (its setup or subject removed, a task
+    dropped from the alias table) differs like a refusal: ``now-refused`` when
+    the edit removed it, ``now-resolves`` when it added it; skipped only when
+    neither tree holds it. A run refused on both sides for a different reason
+    is ``changed``, with both reasons.
+    """
+    from murineshiftwork.config.introspect import RunDiff, diff_runs
 
     first = before if isinstance(before, Resolved) else Resolved(before)
     second = after if isinstance(after, Resolved) else Resolved(after)
     out = []
     for combo in combos:
-        why = first.tree.skip_reason(combo) or second.tree.skip_reason(combo)
-        if why:
-            out.append(ComboDiff(dict(combo), skipped=why))
+        why_before = first.tree.skip_reason(combo)
+        why_after = second.tree.skip_reason(combo)
+        if why_before and why_after:
+            out.append(ComboDiff(dict(combo), skipped=why_after))
+            continue
+        name = " ".join(f"{k}={combo.get(k)}" for k in COMBO_KEYS)
+        if why_after:
+            gone = RunDiff(name, "now-refused", error=f"after: {why_after}")
+            out.append(ComboDiff(dict(combo), gone))
+            continue
+        if why_before:
+            new = RunDiff(name, "now-resolves", error=f"before: {why_before}")
+            out.append(ComboDiff(dict(combo), new))
             continue
         request = first.tree.request(combo, RUN_ID)
         [diff] = diff_runs(
@@ -126,6 +153,14 @@ def diff_trees(
             lambda _r, c=combo: first(c),
             lambda _r, c=combo: second(c),
         )
+        if diff.status == "refused":
+            reasons = (first.refusal(combo), second.refusal(combo))
+            if reasons[0] != reasons[1]:
+                diff = RunDiff(
+                    diff.request,
+                    "changed",
+                    error=f"refused for another reason: {reasons[0]} -> {reasons[1]}",
+                )
         out.append(ComboDiff(dict(combo), diff))
     return out
 
