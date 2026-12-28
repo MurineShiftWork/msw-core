@@ -11,9 +11,10 @@ from murineshiftwork.hardware.camera import session as cam
 from murineshiftwork.logic import run_outcome as ro
 
 
-def _cams(monkeypatch, recorded, lost, video=True):
+def _cams(monkeypatch, recorded, lost, video=True, degraded=()):
     monkeypatch.setattr(cam, "run_recorded_cameras", lambda: list(recorded))
     monkeypatch.setattr(cam, "run_lost_cameras", lambda: list(lost))
+    monkeypatch.setattr(cam, "run_degraded_cameras", lambda: list(degraded))
     monkeypatch.setattr(cam, "run_requested_video", lambda: video)
 
 
@@ -33,7 +34,19 @@ def test_the_outcome_of_a_video_run(monkeypatch, recorded, lost, stopped, code, 
     _cams(monkeypatch, recorded, lost)
     out = ro.run_outcome(CTX, ["group"], stopped=stopped)
     assert (out["exit_code"], out["result"]) == (code, result)
-    assert out["cameras"] == {"policy": "continue", "recorded": recorded, "lost": lost}
+    assert out["cameras"] == {
+        "policy": "continue",
+        "recorded": recorded,
+        "lost": lost,
+        "degraded": [],
+    }
+
+
+def test_a_camera_with_gaps_is_degraded_not_lost(monkeypatch):
+    _cams(monkeypatch, ["g/a", "g/b"], [], degraded=["g/b"])
+    out = ro.run_outcome(CTX, ["group"], stopped=False)
+    assert (out["exit_code"], out["result"]) == (0, "ok")
+    assert (out["cameras"]["lost"], out["cameras"]["degraded"]) == ([], ["g/b"])
 
 
 def test_a_run_without_video_or_simulated_is_ok(monkeypatch):

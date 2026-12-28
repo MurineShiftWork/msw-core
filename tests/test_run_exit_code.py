@@ -280,3 +280,25 @@ def test_cli_exits_130_on_an_operator_stop(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli.run_cli(["run", "-t", "x"])
     assert exc.value.code == 130
+
+
+def test_the_stop_message_names_lost_and_degraded_cameras_apart(monkeypatch):
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        execute.logging, "warning", lambda msg, *a: warnings.append(msg % a)
+    )
+    cams = {"policy": "continue", "recorded": ["g/a"], "lost": ["g/b"]}
+    monkeypatch.setattr(
+        execute,
+        "run_outcome",
+        lambda *a, **k: {
+            "exit_code": 130,
+            "result": "stopped",
+            "cameras": {**cams, "degraded": ["g/a"]},
+        },
+    )
+    assert execute._run_exit_code(SimpleNamespace(), {}) == 130
+    stop, gaps = warnings
+    assert "cameras lost (no recording, or it failed at the stop): g/b" in stop
+    assert "g/a" not in stop
+    assert gaps == "Cameras that recorded with gaps (see the camera record): g/a"

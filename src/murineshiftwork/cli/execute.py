@@ -304,32 +304,42 @@ def _run_exit_code(ctx: RunContext, args_dict: dict) -> int:
     """The run's exit code (``logic/run_outcome.py``), with the camera outcome logged.
 
     Under ``camera_failure: raise`` a camera that fails at preflight or start ends the
-    run there; one that fails after the start (while recording, or at the stop) is
-    lost all the same, and the exit code says so under either policy.
+    run there; one that fails after the start (at the stop) is lost all the same, and
+    the exit code says so under either policy. A camera that recorded with gaps is
+    named apart (degraded) and does not change the exit code.
     """
     out = run_outcome(ctx, args_dict.get("camera_groups"), stopped=operator_stopped())
-    code, lost = out["exit_code"], out["cameras"]["lost"]
-    policy = out["cameras"]["policy"]
+    code, cams = out["exit_code"], out["cameras"]
+    lost, degraded, policy = cams["lost"], cams.get("degraded", []), cams["policy"]
+    lost_note = (
+        f"cameras lost (no recording, or it failed at the stop): {', '.join(lost)}"
+        if lost
+        else ""
+    )
     if out["result"] == "stopped":
         logging.warning(
             "Stopped by the operator; exit code %d%s",
             code,
-            f" (cameras that did not record: {', '.join(lost)})" if lost else "",
+            f" ({lost_note})" if lost else "",
         )
     elif out["result"] == "partial_cameras":
         logging.warning(
-            "Completed with partial camera loss (camera_failure=%s); "
-            "cameras that did not record fully: %s; exit code %d",
+            "Completed with partial camera loss (camera_failure=%s); %s; exit code %d",
             policy,
-            ", ".join(lost),
+            lost_note,
             code,
         )
     elif out["result"] == "degraded":
         logging.warning(
             "Completed degraded: the task asked for video but no camera recorded "
-            "fully (camera_failure=%s); exit code %d",
+            "(camera_failure=%s); exit code %d",
             policy,
             code,
+        )
+    if degraded:
+        logging.warning(
+            "Cameras that recorded with gaps (see the camera record): %s",
+            ", ".join(degraded),
         )
     return code
 
