@@ -78,3 +78,12 @@ def test_an_expected_failure_prints_one_line_and_exits_1(
     assert error.exc_info is None  # no traceback on the console
     (debug,) = [r for r in caplog.records if r.exc_info]
     assert debug.levelno == logging.DEBUG  # the central log file keeps it
+
+
+def test_the_refusal_line_drops_the_message_padding(monkeypatch, caplog):
+    assert (
+        _run_cli_raising(monkeypatch, RunRefusedError("\n\n\tUnknown subject 'x'\n"))
+        == 1
+    )
+    (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert error.getMessage() == "msw x refused: Unknown subject 'x'"

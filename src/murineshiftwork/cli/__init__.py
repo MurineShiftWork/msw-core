@@ -42,7 +42,7 @@ def run_cli(*args):
         verb = _expected_failure(args_dict, exc)
         if verb:
             command = args_dict.get("command", "")
-            logging.error("msw %s %s: %s", command, verb, exc)
+            logging.error("msw %s %s: %s", command, verb, str(exc).strip())
             # the traceback still reaches the central log file (debug), not the console
             logging.debug("msw %s %s", command, verb, exc_info=exc)
             sys.exit(1)

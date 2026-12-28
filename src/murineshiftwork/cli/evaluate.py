@@ -37,6 +37,7 @@ from murineshiftwork.logic.config.models import (
     SUBJECT_CONFIG_SCHEMA_VERSION,
     CameraGroup,
 )
+from murineshiftwork.logic.errors import RunRefusedError
 from murineshiftwork.logic.log import setup_logging
 from murineshiftwork.logic.machine_config import resolve_config_dir, resolve_data_dir
 from murineshiftwork.logic.paths import get_host_ip, get_host_name
@@ -96,13 +97,13 @@ def _evaluate_task(args_dict=None):
         requested = args_dict["task"]
         args_dict["task"] = find_task_by_name(task_name=requested)
         if args_dict["task"] is None:
-            raise ValueError(
+            raise RunRefusedError(
                 f"Unknown task '{requested}'. Available tasks:\n"
                 + "\n".join(f"  {t}" for t in sorted(list_available_tasks()))
             )
         args_dict["task_dir"] = get_task_dir(task=args_dict["task"])
     else:
-        raise ValueError(
+        raise RunRefusedError(
             "Task name is required. Pass -t <task_name> to the run command."
         )
     return args_dict
@@ -228,7 +229,7 @@ def _refuse_outdated_subject_config(config_dir: str, subject: str) -> None:
     if version is None or version >= SUBJECT_CONFIG_SCHEMA_VERSION:
         return
     path = Path(config_dir) / "subjects" / f"{subject}.yaml"
-    raise ValueError(
+    raise RunRefusedError(
         f"\n\n\tSubject config {path} has schema_version "
         f"{version or 'missing'}; this software needs "
         f"{SUBJECT_CONFIG_SCHEMA_VERSION}.\n"
@@ -815,7 +816,7 @@ def evaluate_args(args_dict=None):
                 args_dict["subject"] = "_test_subject"
                 logging.debug("Overwriting subject to _test_subject for debug mode")
             else:
-                raise ValueError(
+                raise RunRefusedError(
                     f"\n\n\tUnknown subject '{subject}'. Not found in "
                     f"{args_dict['config_dir']}/subjects/. "
                     f"Register first: murineshiftwork subject add -s {subject}\n"
