@@ -13,6 +13,7 @@ import yaml
 
 from murineshiftwork.cli import evaluate as ev
 from murineshiftwork.logic.config.models import SUBJECT_CONFIG_SCHEMA_VERSION
+from murineshiftwork.logic.errors import RunRefusedError
 
 
 def _write_subject(config_dir, name, task_overrides=None):
@@ -104,7 +105,7 @@ def test_subject_task_overrides_applied(run_evaluate):
 
 
 def test_unknown_task_lists_available(run_evaluate):
-    with pytest.raises(ValueError, match="Unknown task 'no_such_task'") as exc:
+    with pytest.raises(RunRefusedError, match="Unknown task 'no_such_task'") as exc:
         run_evaluate(task="no_such_task")
     assert "demo_sequence" in str(exc.value)
 
@@ -351,6 +352,15 @@ def test_outdated_subject_config_refuses_the_run(run_evaluate, version):
     if version is not None:
         raw["schema_version"] = version
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="msw config migrate-subjects"):
+    with pytest.raises(RunRefusedError, match="msw config migrate-subjects"):
         run_evaluate()
     assert not (run_evaluate.config_dir.parent / "data").exists()  # no session folder
+
+
+def test_an_unknown_task_mode_is_refused():
+    from murineshiftwork.logic.task_settings import resolve_task_settings
+
+    with pytest.raises(RunRefusedError, match="Task mode 'nope' not found"):
+        resolve_task_settings(
+            "t", [("defaults", {"a": 1})], {"probe": {}}, task_mode="nope"
+        )

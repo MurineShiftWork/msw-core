@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from murineshiftwork.logic.config import deep_merge
+from murineshiftwork.logic.errors import RunRefusedError
 
 LAYER_CLI = "cli"
 LAYER_INJECTED = "injected"
@@ -203,7 +204,7 @@ def resolve_task_settings(
 
     if task_mode:
         if task_mode not in task_modes:
-            raise ValueError(
+            raise RunRefusedError(
                 f"Task mode '{task_mode}' not found in task.yaml 'mode:' section. "
                 f"Available: {list(task_modes.keys())}"
             )
