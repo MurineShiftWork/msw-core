@@ -1170,12 +1170,28 @@ def _load_order(rel: str) -> tuple[int, str]:
     return rank, rest
 
 
+#: The tree's ``.gitignore``: the runtime files a run writes into the tree
+GITIGNORE = (
+    "# Written by `msw config migrate`. Runtime files of runs on this tree:\n"
+    "# the OS lock of the state files, never committed.\n"
+    "state/.lock\n"
+)
+
+
 def write(plan: Plan, texts: Mapping[str, str], out_dir: Path) -> list[Path]:
-    """Write the rendered fragments and the copied files into an empty directory."""
+    """Write the rendered fragments and the copied files into an empty directory.
+
+    The tree also gets a ``.gitignore`` for the runtime files a run writes into it
+    (``state/.lock``), so a checkout of the tree does not count them as changes. It
+    is written here, not rendered: it is no fragment for the loader to read.
+    """
     out_dir = Path(out_dir)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise MigrationError(f"{out_dir} is not empty; migrate into a new directory")
-    written = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    gitignore = out_dir / ".gitignore"
+    gitignore.write_text(GITIGNORE, encoding="utf-8")
+    written = [gitignore]
     for rel, text in sorted(texts.items()):
         path = out_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)

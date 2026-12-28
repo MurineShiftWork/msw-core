@@ -163,6 +163,16 @@ def _plan(v2: Path, map_data=None, aliases=None) -> tree.Plan:
     return tree.plan_migration(v2, map_data or _map(), aliases or ALIASES)
 
 
+def test_migrate_ignores_the_state_lock_in_the_tree(v2: Path, tmp_path: Path) -> None:
+    plan = _plan(v2)
+    out = tmp_path / "v3"
+    written = tree.write(plan, tree.render(plan), out)
+    assert out / ".gitignore" in written
+    lines = (out / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "state/.lock" in lines
+    assert load_config(out).document.setups  # the loader does not read it
+
+
 def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> None:
     plan = _plan(v2)
     assert plan.ok, plan.refusals
