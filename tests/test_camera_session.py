@@ -872,19 +872,54 @@ def test_a_camera_that_stalls_and_recovers_is_warned_and_recorded(
     assert problem["error"] == "no new frames for 6.0 s"
     assert problem["seconds"] is not None and not problem.get("open_at_stop")
     assert unit.ok and cams.lost_cameras() == []
+    assert cams.degraded_cameras() == ["behaviour/back"]
 
 
-def test_a_camera_still_failing_at_stop_is_lost(session_paths, watched):
+def test_a_camera_still_failing_at_stop_whose_stop_saved_it_is_degraded(
+    session_paths, watched
+):
+    # an agent that stalls (missed frames) but saves its recording at the stop
+    cams = _recording(session_paths)
+    WatchedBackend.sick = {"back": "acquisition process silent for 40 s"}
+    cams.check_health()
+    cams.stop()
+    assert cams.lost_cameras() == []
+    assert cams.degraded_cameras() == ["behaviour/back"]
+    assert "behaviour/back" in cams.recorded_cameras()
+    group = cams.record().groups[0]
+    back = next(u for u in group.units if u.name == "back")
+    assert back.ok and back.error == ""
+    assert back.extra["health"]["problems"][0]["open_at_stop"] is True
+    assert group.status == "complete"
+
+
+def test_a_camera_whose_stop_fails_is_lost_not_degraded(
+    session_paths, watched, monkeypatch
+):
+    monkeypatch.setattr(
+        WatchedBackend, "fail", {"stop": {"back": "camera recorded 0 frames"}}
+    )
     cams = _recording(session_paths)
     WatchedBackend.sick = {"back": "acquisition is failed (died)"}
     cams.check_health()
     cams.stop()
     assert cams.lost_cameras() == ["behaviour/back"]
+    assert cams.degraded_cameras() == []
     group = cams.record().groups[0]
     back = next(u for u in group.units if u.name == "back")
-    assert not back.ok and back.error == "acquisition is failed (died)"
+    assert not back.ok and back.error == "camera recorded 0 frames"
     assert back.extra["health"]["problems"][0]["open_at_stop"] is True
     assert group.status == "partial"
+
+
+def test_a_camera_that_recovered_is_degraded(session_paths, watched):
+    cams = _recording(session_paths)
+    WatchedBackend.sick = {"back": "no new frames for 6.0 s"}
+    cams.check_health()
+    WatchedBackend.sick = {}
+    cams.check_health()
+    cams.stop()
+    assert (cams.lost_cameras(), cams.degraded_cameras()) == ([], ["behaviour/back"])
 
 
 def test_the_watch_runs_in_its_own_thread_and_ends_before_the_stop(

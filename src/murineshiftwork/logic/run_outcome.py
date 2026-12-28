@@ -20,7 +20,7 @@ from typing import Any
 EXIT_DEGRADED = 3
 
 #: ``msw run`` exit code: the task completed with video, but some requested camera
-#: did not record, or failed while recording, while at least one did
+#: did not record, or its recording failed at the stop, while at least one did
 EXIT_PARTIAL_CAMERAS = 4
 
 #: ``msw run`` exit code: the operator ended the run (Ctrl-C), wherever it landed:
@@ -30,13 +30,17 @@ EXIT_STOPPED = 130
 
 
 def run_outcome(ctx: Any, camera_groups: Any, *, stopped: bool) -> dict[str, Any]:
-    """``{exit_code, result, cameras: {policy, recorded, lost}}`` of this run.
+    """``{exit_code, result, cameras: {policy, recorded, lost, degraded}}`` of this run.
 
     ``result`` is ``ok``, ``stopped``, ``partial_cameras`` or ``degraded``.
+    ``cameras.lost``: cameras that did not record, or whose recording failed at the
+    stop. ``cameras.degraded``: recorded cameras with gaps (a subset of
+    ``recorded``); they do not change the exit code or the result.
     The run asked for video when the task setting ``record_video`` is on or a
     camera session of the run holds a ``with_video`` group.
     """
     from murineshiftwork.hardware.camera.session import (
+        run_degraded_cameras,
         run_lost_cameras,
         run_recorded_cameras,
         run_requested_video,
@@ -44,7 +48,12 @@ def run_outcome(ctx: Any, camera_groups: Any, *, stopped: bool) -> dict[str, Any
 
     policy = getattr(ctx, "camera_failure", "") or "raise"
     lost = run_lost_cameras()
-    cameras = {"policy": policy, "recorded": run_recorded_cameras(), "lost": lost}
+    cameras = {
+        "policy": policy,
+        "recorded": run_recorded_cameras(),
+        "lost": lost,
+        "degraded": run_degraded_cameras(),
+    }
 
     def out(code: int, result: str) -> dict[str, Any]:
         return {"exit_code": code, "result": result, "cameras": cameras}

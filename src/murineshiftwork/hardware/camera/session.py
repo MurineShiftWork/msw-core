@@ -28,9 +28,12 @@ An exception escaping a backend counts as every camera of that group failing.
 ``HEALTH_INTERVAL_S`` from a thread of the session's own. A camera that turns
 unhealthy is logged as a warning at once and every ``HEALTH_REPEAT_S`` while it
 stays so; its recovery is logged too. The watch never stops the task: it reports.
-Each camera's problems go into its unit record (``extra.health``), and a camera
-still unhealthy at the last check before ``stop`` counts as failed, so the session's
-lost cameras, the group status and the exit code show it. The watch ends, and its
+Each camera's problems go into its unit record (``extra.health``). The backend's
+``stop`` result decides whether the camera recorded: a camera whose stop saved its
+recording is degraded when the watch saw a problem (it recorded, with gaps), also
+when it was still unhealthy at the last check before ``stop`` (``open_at_stop``); a
+camera whose stop failed is lost. Degraded cameras are listed apart from the lost
+ones and do not change the group status or the exit code. The watch ends, and its
 thread is joined, before any group is stopped.
 
 ``stop`` stops and closes every group even when one of them raises (a
@@ -537,8 +540,9 @@ class CameraSession:
             h.bad_since = None
 
     def _stop_watch(self) -> None:
-        """End the watch, then keep each camera's health in its unit record; a
-        camera still unhealthy counts as failed."""
+        """End the watch, then keep each camera's health in its unit record. A
+        camera still unhealthy is marked ``open_at_stop``; whether it recorded is
+        for its stop result to say."""
         thread, self._watch_thread = self._watch_thread, None
         if thread is None:
             return
@@ -557,10 +561,6 @@ class CameraSession:
                         last = h.problems[-1]
                         last["seconds"] = round(now - h.bad_since, 1)
                         last["open_at_stop"] = True
-                        run.failed.add(name)
-                        if not rec.error:
-                            rec.error = last.get("last_error") or last["error"]
-                            rec.error_code = last["error_code"] or "unhealthy"
                     rec.extra["health"] = h.as_record()
                     log.warning(
                         "Camera %s/%s had %d problem(s) while recording%s",
@@ -605,19 +605,28 @@ class CameraSession:
             if first is not None:
                 raise first
 
-    def _camera_outcomes(self) -> tuple[list[str], list[str]]:
-        """``(recorded, lost)`` as ``group/camera``: the one split of the session's
-        cameras the exit code comes from. A camera recorded when its group started,
-        did not raise and the camera did not fail (preflight, start or stop); every
-        other camera of the session is lost, a group that never started included."""
+    def _camera_outcomes(self) -> tuple[list[str], list[str], list[str]]:
+        """``(recorded, lost, degraded)`` as ``group/camera``: the one split of the
+        session's cameras the exit code comes from. A camera recorded when its group
+        started, did not raise and the camera did not fail (preflight, start or
+        stop); every other camera of the session is lost, a group that never started
+        included. Degraded: the recorded cameras the health watch saw a problem on
+        (gaps in the recording); a subset of ``recorded``."""
         recorded: list[str] = []
         lost: list[str] = []
+        degraded: list[str] = []
         for run in self._runs:
             ok_group = run.started and not run.broken
             for name in run.camera_names:
                 full = f"{run.label}/{name}"
-                (recorded if ok_group and name not in run.failed else lost).append(full)
-        return recorded, lost
+                if not ok_group or name in run.failed:
+                    lost.append(full)
+                    continue
+                recorded.append(full)
+                health = run.health.get(name)
+                if health is not None and health.problems:
+                    degraded.append(full)
+        return recorded, lost, degraded
 
     def recorded_cameras(self) -> list[str]:
         """``group/camera`` of every camera that started and did not fail."""
@@ -626,6 +635,10 @@ class CameraSession:
     def lost_cameras(self) -> list[str]:
         """``group/camera`` of every requested camera that did not record."""
         return self._camera_outcomes()[1]
+
+    def degraded_cameras(self) -> list[str]:
+        """``group/camera`` of every recorded camera with gaps (health problems)."""
+        return self._camera_outcomes()[2]
 
     def record(self) -> CamerasRecord:
         """The camera record as it stands."""
@@ -882,8 +895,14 @@ def run_recorded_cameras() -> list[str]:
 
 def run_lost_cameras() -> list[str]:
     """``group/camera`` of every camera of this run's camera sessions that did not
-    record (failed at preflight, at start or during the session)."""
+    record (failed at preflight, at start or at stop)."""
     return [name for s in _RUN_SESSIONS for name in s.lost_cameras()]
+
+
+def run_degraded_cameras() -> list[str]:
+    """``group/camera`` of every camera of this run's camera sessions that recorded
+    with gaps: the health watch saw a problem, its stop saved the recording."""
+    return [name for s in _RUN_SESSIONS for name in s.degraded_cameras()]
 
 
 def run_requested_video() -> bool:
