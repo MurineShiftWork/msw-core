@@ -39,8 +39,12 @@ def run_cli(*args):
     except BpodConnectionError:
         sys.exit(1)
     except Exception as exc:
-        if _is_refusal(args_dict, exc):
-            logging.error("msw %s refused: %s", args_dict.get("command", ""), exc)
+        verb = _expected_failure(args_dict, exc)
+        if verb:
+            command = args_dict.get("command", "")
+            logging.error("msw %s %s: %s", command, verb, exc)
+            # the traceback still reaches the central log file (debug), not the console
+            logging.debug("msw %s %s", command, verb, exc_info=exc)
             sys.exit(1)
         # Log, not re-raise: the root logger writes to the console and the central CLI log, so
         # the traceback lands in both once (an uncaught exception reaches the console only).
@@ -84,23 +88,39 @@ def _refusals() -> tuple[type[BaseException], ...]:
     return (V3ArgsError, ConfigError, BindError, RunV3Error)
 
 
-def _is_refusal(args_dict: dict, exc: BaseException) -> bool:
-    """A refusal before anything ran: one line, no traceback.
+def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
+    """``refused`` or ``aborted`` for an expected failure, printed as one line
+    without a traceback; None for any other error.
 
-    Besides the schema 3 refusals, a v2 command pointed at a schema 3 tree, and a
-    camera failing preflight under the ``raise`` policy (any run): nothing has
-    recorded yet, and the per-camera lines say why.
+    Refused, before anything ran: the schema 3 refusals of a ``--v3`` run, a v2
+    command pointed at a schema 3 tree, a run a task refuses (``RunRefusedError``),
+    a setup in use (``SessionLockError``), a subject config with a sticky task mode,
+    and a camera failing preflight under the ``raise`` policy (any run).
+
+    Aborted: a camera failing at start under the ``raise`` policy. The session had
+    started; ``TaskProcess`` ended it as aborted (outcome, post-task hooks, manifest)
+    before the error reached the CLI, and the per-camera lines say why.
     """
     from murineshiftwork.cli.evaluate import V3ArgsError
     from murineshiftwork.hardware.camera.session import CameraStartError
     from murineshiftwork.logic.config.io import Schema3TreeError
+    from murineshiftwork.logic.errors import RunRefusedError
+    from murineshiftwork.logic.session_lock import SessionLockError
+    from murineshiftwork.logic.task_settings import StickyTaskModeError
 
-    if isinstance(exc, V3ArgsError | Schema3TreeError):
-        return True
-    if isinstance(exc, CameraStartError) and exc.phase == "preflight":
-        return True
+    if isinstance(exc, CameraStartError):
+        return "refused" if exc.phase == "preflight" else "aborted"
+    refused = (
+        V3ArgsError,
+        Schema3TreeError,
+        RunRefusedError,
+        SessionLockError,
+        StickyTaskModeError,
+    )
+    if isinstance(exc, refused):
+        return "refused"
     v3 = args_dict.get("command") == "run" and args_dict.get("config_v3") is not None
-    return v3 and isinstance(exc, _refusals())
+    return "refused" if v3 and isinstance(exc, _refusals()) else None
 
 
 #: v2 commands that write config files, by command and subcommand (None: all)

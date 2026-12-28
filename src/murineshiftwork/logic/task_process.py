@@ -936,7 +936,9 @@ class TaskProcess:
         try:
             self._hw_manager = HardwareManager(device_list)
             return self._hw_manager.open()
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
+            # RuntimeError: a connect that failed; ValueError: a preflight (the port is
+            # not there); OSError: the serial layer refusing the port
             print_box(f"\n{exc}\n")
             # Typed error instead of sys.exit so a GUI/RPC caller is not killed; the CLI catches it
             # at the top level and exits 1 (see cli.run_cli).

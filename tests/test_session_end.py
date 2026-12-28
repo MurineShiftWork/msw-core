@@ -117,6 +117,65 @@ def test_a_device_failure_ends_the_session_aborted(tmp_path):
     assert CALLS == ["push"]
 
 
+class StartPush:
+    def pre_run(self, ctx):
+        CALLS.append("start push")
+
+    def post_run(self, ctx):
+        pass
+
+
+class WrongPortDevice:
+    """A device on a serial port that is there but is not the device."""
+
+    name = "bpod"
+
+    def __init__(self, fail_in: str, exc: Exception) -> None:
+        self.fail_in, self.exc = fail_in, exc
+
+    def preflight(self):
+        if self.fail_in == "preflight":
+            raise self.exc
+
+    def connect(self):
+        if self.fail_in == "connect":
+            raise self.exc
+
+    def disconnect(self):
+        CALLS.append("disconnect")
+
+
+@pytest.mark.parametrize(
+    ("fail_in", "exc"),
+    [
+        ("connect", RuntimeError("no Bpod answered on the port")),
+        ("preflight", ValueError("bpod serial port not accessible")),
+        ("connect", OSError("could not open port")),
+    ],
+    ids=["connect", "preflight", "serial"],
+)
+def test_a_device_open_failure_ends_the_session_aborted_with_the_end_push(
+    tmp_path, fail_in, exc
+):
+    with pytest.raises(BpodConnectionError):
+        TaskProcess(
+            out_path=str(tmp_path / "data"),
+            subject="_test_subject",
+            task="demo_task",
+            require_bpod=True,
+            auto_start=False,
+            device_list=[WrongPortDevice(fail_in, exc)],
+            execution_config=_hooks(pre=["StartPush"], post=["Push"]),
+        )
+    assert _status(tmp_path) == "aborted"  # the manifest is finalised
+    data = _session_yaml(tmp_path)
+    assert data["outcome"]["status"] == "aborted"
+    assert (data["outcome"]["result"], data["outcome"]["exit_code"]) == ("aborted", 1)
+    assert data["hook_output"]["push"]["end"]["ok"] is True
+    # the pre-task hooks run after the devices open: no start push, only the end push
+    assert CALLS == ["push"]
+
+
 def test_a_failed_start_ends_the_host_observation_and_the_recorder(
     tmp_path, monkeypatch
 ):
@@ -240,3 +299,22 @@ def test_sigterm_ends_the_session_stopped(tmp_path):
     assert (outcome["status"], outcome["exit_code"]) == ("stopped", 130)
     assert tpm.operator_stopped()
     assert msw_file(tp.session_paths["session_file_path"], "session.yaml").exists()
+
+
+def test_a_camera_failing_at_start_ends_the_session_aborted_with_the_end_push(
+    tmp_path,
+):
+    from msw_plugin_api.camera import UNIT_FAILED, UnitResult
+
+    from murineshiftwork.hardware.camera.session import CameraStartError
+
+    failed = [("rce", UnitResult(name="bottom", ok=False, state=UNIT_FAILED))]
+    with (
+        pytest.raises(CameraStartError),
+        _process(tmp_path, auto_init=False, execution_config=_hooks(post=["Push"])),
+    ):
+        raise CameraStartError("start", failed)  # as CameraSession.start raises it
+    data = _session_yaml(tmp_path)
+    assert (data["outcome"]["status"], data["outcome"]["exit_code"]) == ("aborted", 1)
+    assert data["hook_output"]["push"]["end"]["ok"] is True
+    assert _status(tmp_path) == "aborted"
