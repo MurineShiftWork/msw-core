@@ -294,7 +294,7 @@ def test_the_stop_message_names_lost_and_degraded_cameras_apart(monkeypatch):
         lambda *a, **k: {
             "exit_code": 130,
             "result": "stopped",
-            "cameras": {**cams, "degraded": ["g/a"]},
+            "cameras": {**cams, "gaps": ["g/a"]},
         },
     )
     assert execute._run_exit_code(SimpleNamespace(), {}) == 130

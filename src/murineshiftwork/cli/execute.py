@@ -306,11 +306,11 @@ def _run_exit_code(ctx: RunContext, args_dict: dict) -> int:
     Under ``camera_failure: raise`` a camera that fails at preflight or start ends the
     run there; one that fails after the start (at the stop) is lost all the same, and
     the exit code says so under either policy. A camera that recorded with gaps is
-    named apart (degraded) and does not change the exit code.
+    named apart (``cameras.gaps``) and does not change the exit code.
     """
     out = run_outcome(ctx, args_dict.get("camera_groups"), stopped=operator_stopped())
     code, cams = out["exit_code"], out["cameras"]
-    lost, degraded, policy = cams["lost"], cams.get("degraded", []), cams["policy"]
+    lost, gaps, policy = cams["lost"], cams.get("gaps", []), cams["policy"]
     lost_note = (
         f"cameras lost (no recording, or it failed at the stop): {', '.join(lost)}"
         if lost
@@ -336,10 +336,10 @@ def _run_exit_code(ctx: RunContext, args_dict: dict) -> int:
             policy,
             code,
         )
-    if degraded:
+    if gaps:
         logging.warning(
             "Cameras that recorded with gaps (see the camera record): %s",
-            ", ".join(degraded),
+            ", ".join(gaps),
         )
     return code
 
