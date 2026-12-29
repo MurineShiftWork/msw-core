@@ -12,7 +12,7 @@ import yaml
 
 pytest.importorskip("murineshiftwork.config.resolve")
 
-from murineshiftwork.config import load_config  # noqa: E402
+from murineshiftwork.config.layered import load_layered  # noqa: E402
 
 from murineshiftwork.cli.parser import parse_args  # noqa: E402
 from murineshiftwork.logic.migrate import equivalence as eq  # noqa: E402
@@ -170,7 +170,7 @@ def test_migrate_ignores_the_state_lock_in_the_tree(v2: Path, tmp_path: Path) ->
     assert out / ".gitignore" in written
     lines = (out / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "state/.lock" in lines
-    assert load_config(out).document.setups  # the loader does not read it
+    assert load_layered(out).document.setups  # the loader does not read it
 
 
 def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> None:
@@ -180,22 +180,29 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
     assert tree.validate(texts) == []
     out = tmp_path / "v3"
     tree.write(plan, texts, out)
-    doc = load_config(out).document
+    loaded = load_layered(out)
+    doc, raw = loaded.document, loaded.raw
 
     setup = doc.setups["setup-a"]
     assert setup.machine == "rig-a"
-    # shared keys from per-task overrides stay with their tasks, in seconds
-    assert "barcode" not in setup.settings
-    assert {t: b["barcode"] for t, b in setup.settings["by_task"].items()} == {
+    # a task's keys sit in the owner's file as a top-level overlay section; shared
+    # keys from per-task overrides stay with their tasks, in seconds
+    setup_file = yaml.safe_load(
+        (out / "setups" / "setup-a.yaml").read_text().split("---\n", 1)[1]
+    )
+    assert set(setup_file) == {"schema_version", "setups", "tasks"}
+    assert "settings" not in setup_file["setups"]["setup-a"]
+    overlays = raw["setups"]["setup-a"]["tasks"]
+    assert {t: b["settings"]["barcode"] for t, b in overlays.items()} == {
         "task-a": {"bit_duration_s": pytest.approx(0.1)},
         "task-b": {"bit_duration_s": pytest.approx(0.1)},
     }
-    assert setup.settings["tasks"] == {"task-a": {"window": 3}}
+    assert overlays["task-a"]["settings"]["window"] == 3
     assert "setup-x" not in doc.setups
 
     subject = doc.subjects[SUBJECT]
-    assert subject.settings == {
-        "tasks": {"task-a": {"reward": {"amount": 2.5, "unit": "ul"}}}
+    assert raw["subjects"][SUBJECT]["tasks"] == {
+        "task-a": {"settings": {"reward": {"amount": 2.5, "unit": "ul"}}}
     }
     assert subject.identity.registered is None
     assert subject.identity.subject_id == SUBJECT.split("_")[0]
@@ -207,7 +214,7 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
     valve = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
     assert valve is not None and valve.points[1].volume_ul == 2.0
     assert valve.measured_at.utcoffset() is not None
-    assert doc.tasks["task-a"].modes["short"] == {"tasks": {"task-a": {"n_trials": 10}}}
+    assert raw["tasks"]["task-a"]["modes"]["short"] == {"n_trials": 10}
 
 
 def test_ids_are_stable_across_runs(v2: Path) -> None:
@@ -252,13 +259,17 @@ def test_a_subjects_conflicting_shared_key_is_refused(v2: Path) -> None:
     assert any("barcode.bit_duration_s differs per task" in r for r in plan.refusals)
 
 
-def test_site_task_value_above_setup_value_is_refused(v2: Path) -> None:
+def test_a_setup_value_wins_over_the_site_task_value(v2: Path, tmp_path: Path) -> None:
     _write(v2 / "tasks" / "task-a" / "task.yaml", {"default": {"window": 9}})
     plan = _plan(v2)
-    assert any(
-        "tasks.task-a.window" in r and "task level above the setup" in r
-        for r in plan.refusals
-    )
+    assert plan.ok, plan.refusals
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    checker = eq.Equivalence(out, _map(), ALIASES, {})
+    combo = {"task": "task-a", "mode": "", "setup": "setup-a", "subject": SUBJECT}
+    run = checker.resolve_combo(combo)
+    assert run.settings["tasks"]["task-a"]["window"] == 3
+    assert run.provenance["/settings/tasks/task-a/window"].level == "setup"
 
 
 def test_unaliased_key_and_stale_map_are_refused(v2: Path) -> None:
@@ -397,7 +408,7 @@ def test_cli_migrate_dry_run_and_write(v2: Path, tmp_path: Path, capsys) -> None
     args = parse_args(args=[*common, "--write", str(out)])
     args["func"](**args)
     assert (out / "setups" / "setup-a.yaml").is_file()
-    assert load_config(out).document.setups["setup-a"].machine == "rig-a"
+    assert load_layered(out).document.setups["setup-a"].machine == "rig-a"
 
 
 def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) -> None:
@@ -434,10 +445,12 @@ def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) ->
     assert plan.ok, plan.refusals
     out = tmp_path / "v3"
     tree.write(plan, tree.render(plan), out)
-    doc = load_config(out).document
-    assert doc.procedures["flush"].presets["long"] == {"open_s": 2.0, "cycles": 3}
+    raw = load_layered(out).raw
+    assert raw["procedures"]["flush"]["presets"]["long"] == {"open_s": 2.0, "cycles": 3}
     # the box's procedure facts reach every setup that uses the box
-    assert doc.setups["setup-a"].settings["procedures"] == {"flush": {"line": "pump"}}
+    assert raw["setups"]["setup-a"]["procedures"] == {
+        "flush": {"settings": {"line": "pump"}}
+    }
 
     packages = tmp_path / "packages"
     _write(packages / "flush-task" / "task.yaml", {"default": {"CYCLES": 1}})
@@ -508,7 +521,7 @@ def test_host_values_go_to_the_host_file_only(v2: Path, tmp_path: Path) -> None:
     assert host.machine == "rig-a"
     assert host.paths == {"bonsai_exe": "C:\\Bonsai\\Bonsai.exe"}
     assert host.services == {"openephys": {"url": "oe-host"}}
-    machine = load_config(out).document.machines["rig-a"]
+    machine = load_layered(out).document.machines["rig-a"]
     assert machine.services == {"openephys": {}}  # the endpoint is a host fact
     assert machine.paths == {}
     text = (out / "machines" / "rig-a.yaml").read_text(encoding="utf-8")
@@ -551,21 +564,33 @@ def test_dropped_keys_are_noted(v2: Path) -> None:
     assert any("legacy_file" in note and "dropped" in note for note in plan.notes)
 
 
-def test_a_labelled_resolve_names_each_values_file(v2: Path, tmp_path: Path) -> None:
+def test_a_resolve_names_each_values_file(v2: Path, tmp_path: Path) -> None:
     from murineshiftwork.config import RunSource
 
     plan = _plan(v2, _map())
     out = tmp_path / "v3"
     tree.write(plan, tree.render(plan), out)
     source = RunSource(kind="git", revision="abc", dirty=True)
-    checker = eq.Equivalence(out, _map(), ALIASES, {}, source=source, labelled=True)
+    checker = eq.Equivalence(out, _map(), ALIASES, {}, source=source)
     combo = {"task": "task-a", "mode": "", "setup": "setup-a", "subject": SUBJECT}
     run = checker.resolve_combo(combo)
     assert (run.source.revision, run.source.dirty) == ("abc", True)
     origins = {p.file for p in run.provenance.values()}
-    assert any(f and f.startswith("setups/") for f in origins)
-    bare = eq.Equivalence(out, _map(), ALIASES, {}).resolve_combo(combo)
-    assert bare.payload_sha256 == run.payload_sha256
+    assert "setups/setup-a.yaml" in origins
+    assert "subjects/" + SUBJECT + ".yaml" in origins
+
+
+def test_run_files_alone_resolve_like_the_tree(v2: Path, tmp_path: Path) -> None:
+    plan = _plan(v2, _map())
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    combo = {"task": "task-a", "mode": "", "setup": "setup-a", "subject": SUBJECT}
+    in_tree = eq.Equivalence(out, _map(), ALIASES, {}).resolve_combo(combo)
+    files = sorted(out.rglob("*.yaml"))
+    alone = eq.Equivalence(None, _map(), ALIASES, {}, extra_files=files)
+    run = alone.resolve_combo(combo)
+    assert run.settings == in_tree.settings
+    assert run.state == in_tree.state
 
 
 GROUP_V2: list[dict[str, Any]] = [

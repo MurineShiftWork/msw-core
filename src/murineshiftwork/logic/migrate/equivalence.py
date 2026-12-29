@@ -9,12 +9,13 @@ For each record, read one at a time:
 
 1. Skip it when its setup or subject is excluded by the map, or the subject is not in
    the migrated tree (retired subjects), and count why.
-2. Resolve the same combination of the migrated tree with the schema 3 resolver. The
-   task package's level 0 (its ``task.yaml``) is converted through the alias table and
-   passed as the package defaults; its modes join the site modes at the mode level, and
-   its ``required_devices`` become the task's ``requires``. A task that becomes a
-   procedure resolves as a procedure run: the package level 0 is the procedure's
-   defaults and the package modes its presets, under the procedure file's presets.
+2. Resolve the same combination of the migrated tree with the layered resolve
+   (``resolve_layered``). The task package's level 0 (its ``task.yaml``) is converted
+   through the alias table and passed as the package defaults; its modes are the
+   package modes, below the config's mode block, and its ``required_devices`` the
+   package ``requires``, below the task's. A task that becomes a procedure resolves
+   as a procedure run: the package level 0 is the procedure's defaults and the
+   package modes its presets, under the procedure file's presets.
 3. Rebuild the v2 value of every key of the record from the run (:mod:`.view`), and
    look for schema 3 values that no key of the record accounts for.
 4. A difference is *expected* when an entry of the map's ``expected_differences``
@@ -51,7 +52,6 @@ alias table's decision.
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 from collections import Counter, defaultdict
@@ -265,31 +265,41 @@ def reached(table: AliasTable, task: str, dotted: str, reach: Sequence[str]) -> 
 
 
 class Equivalence:
-    """Resolves records of a baseline against a migrated tree and compares them."""
+    """Resolves records of a baseline against a migrated tree and compares them.
+
+    The tree is loaded as one master document (``load_layered``): the tree's files
+    and the run's own ``-f`` files, or the ``-f`` files alone when there is no tree
+    (``v3_root`` ``None``). Each run is resolved by its level order
+    (``resolve_layered``) with the task package's level 0, modes, presets,
+    ``requires`` and version as resolve inputs.
+    """
 
     def __init__(
         self,
-        v3_root: Path,
+        v3_root: Path | None,
         map_data: Mapping,
         aliases: Mapping,
         task_dirs: Mapping[str, Path],
         extra_files: Sequence[Path] = (),
         *,
         source: Any = None,
-        labelled: bool = False,
+        reference_root: Path | None = None,
     ):
-        """``source`` (a ``RunSource``) is recorded in every run. ``labelled``
-        resolves with each value's file and line (one run: ``msw run --v3``);
-        the bulk tools resolve the bare document, which is cheaper."""
-        import dataclasses
-
-        from murineshiftwork.config import load_config, load_yaml
+        """``source`` (a ``RunSource``) is recorded in every run. ``reference_root``
+        is where files referenced by devices are read from without a tree."""
+        from murineshiftwork.config import load_yaml
+        from murineshiftwork.config.layered import load_layered
         from murineshiftwork.config.resolve import file_reference_loader
 
-        self.root = Path(v3_root)
+        self.root = Path(v3_root) if v3_root is not None else None
         self.map = map_data
         self.table = AliasTable(aliases)
-        self.loaded = load_config(self.root, list(extra_files), source=source)
+        self.loaded = load_layered(
+            self.root,
+            list(extra_files),
+            source=source,
+            reference_root=reference_root,
+        )
         excluded = map_data.get("excluded") or {}
         self.excluded_setups = set(excluded.get("setups") or [])
         self.excluded_subjects = set(excluded.get("subjects") or [])
@@ -297,7 +307,8 @@ class Equivalence:
         for entry in self.expected:
             check_rewrite(entry)
         self.host_paths: dict[str, dict[str, str]] = {}
-        for path in sorted((self.root / "host").glob("*.yaml")):
+        host_dir = self.root / "host" if self.root is not None else None
+        for path in sorted(host_dir.glob("*.yaml")) if host_dir else ():
             doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
             self.host_paths[doc["machine"]] = dict(doc.get("paths") or {})
         relocations = {
@@ -311,46 +322,22 @@ class Equivalence:
                 task, task_dirs.get(task), self.table, relocations.get(task)
             )
         self.problems = [p for pkg in self.packages.values() for p in pkg.problems]
-        self.document = self._augment()
-        # what resolve reads: the document, or the loaded config around it
-        self.config: Any = (
-            dataclasses.replace(self.loaded, document=self.document)
-            if labelled
-            else self.document
+        self.document = self.loaded.document
+        self.config = self.loaded
+        self.session_tasks = [
+            t for t in self.table.tasks() if not self.table.procedure(t)
+        ]
+        self.procedures = sorted(
+            {p for t in self.table.tasks() if (p := self.table.procedure(t))}
         )
         self._reach_cache: dict[str, tuple[str, ...]] = {}
         self._unreached_paths: dict[str, set] = defaultdict(set)
-        loader = file_reference_loader(self.root)
-        self.load_reference = cache(loader)
+        self.load_reference = (
+            cache(file_reference_loader(self.root)) if self.root is not None else None
+        )
         from murineshiftwork.config.claims import claim_set
 
         self.claims = claim_set()  # discovered once, not per resolve
-
-    def _augment(self) -> Any:
-        """The document with the package modes and requires of tasks and procedures."""
-        from murineshiftwork.config import Procedure, Task
-
-        doc = self.loaded.document
-        tasks = dict(doc.tasks)
-        procedures = dict(doc.procedures)
-        for name, pkg in self.packages.items():
-            proc = self.table.procedure(name)
-            if proc:
-                spec = procedures.get(proc) or Procedure()
-                procedures[proc] = spec.model_copy(
-                    update={"requires": list(spec.requires or pkg.requires)}
-                )
-                continue
-            site_task = tasks.get(name) or Task()
-            modes = {m: copy.deepcopy(b) for m, b in pkg.modes.items()}
-            for m, block in site_task.modes.items():
-                modes[m] = deep_merge(modes.get(m, {}), block)
-            tasks[name] = Task(
-                requires=list(site_task.requires or pkg.requires),
-                settings=dict(site_task.settings),
-                modes=modes,
-            )
-        return doc.model_copy(update={"tasks": tasks, "procedures": procedures})
 
     # ---------------------------------------------------------------- one record
 
@@ -406,28 +393,48 @@ class Equivalence:
         Raises:
             ConfigError: the tree refuses the run.
         """
-        from murineshiftwork.config import resolve
+        return self.resolution(combo, run_id, request).run
+
+    def resolution(
+        self,
+        combo: Mapping,
+        run_id: str | None = None,
+        request: Any = None,
+        *,
+        machine: str | None = None,
+    ) -> Any:
+        """The run of :meth:`resolve_combo` with its provenance and essential
+        overrides (a ``Resolution``). ``machine`` is the host's machine, which must
+        be the setup's.
+
+        Raises:
+            ConfigError: the tree refuses the run.
+        """
+        from murineshiftwork.config.layered_resolve import resolve_layered
 
         pkg = self.packages[combo["task"]]
         request = request or self.request(combo, run_id)
+        kw: dict[str, Any] = {
+            "package_defaults": pkg.settings,
+            "package_requires": pkg.requires,
+            "known_tasks": self.session_tasks,
+            "known_procedures": self.procedures,
+            "machine": machine,
+            "claims": self.claims,
+        }
+        if self.load_reference is not None:
+            kw["load_reference"] = self.load_reference
         if request.kind == "procedure":
-            return resolve(
-                self.config,
-                request,
-                package_defaults=pkg.settings,
-                package_presets=pkg.modes,
-                load_reference=self.load_reference,
-                claims=self.claims,
-            ).run
-        return resolve(
-            self.config,
+            return resolve_layered(
+                self.loaded, request, package_presets=pkg.modes, **kw
+            )
+        return resolve_layered(
+            self.loaded,
             request,
-            package_defaults=pkg.settings,
+            package_modes=pkg.modes,
             task_version=pkg.version,
-            known_tasks=[t for t in self.table.tasks() if not self.table.procedure(t)],
-            load_reference=self.load_reference,
-            claims=self.claims,
-        ).run
+            **kw,
+        )
 
     def compare(self, record: Mapping) -> tuple[str, list[Diff]]:
         """Return ('skip:<why>' | 'ok', diffs) for one baseline record."""
