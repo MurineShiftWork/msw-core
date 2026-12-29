@@ -171,9 +171,11 @@ def update_valve_calibration(
         return recorded
     path = Path(config_dir) / "setups" / f"{setup_name}.yaml"
     if not path.exists():
-        raise FileNotFoundError(
-            f"Setup config not found: {path}\n"
-            f"Create the file first or run: murineshiftwork register --setup {setup_name}"
+        from murineshiftwork.logic.errors import SetupFileMissingError
+
+        raise SetupFileMissingError(
+            f"Setup config not found: {path}; create the file first or run: "
+            f"msw setup create {setup_name}"
         )
 
     is_valid, reason = new_calibration.check_quality()
@@ -340,7 +342,9 @@ def update_stage_config(
         return False
     path = Path(config_dir) / "setups" / f"{setup_name}.yaml"
     if not path.exists():
-        raise FileNotFoundError(f"Setup config not found: {path}")
+        from murineshiftwork.logic.errors import SetupFileMissingError
+
+        raise SetupFileMissingError(f"Setup config not found: {path}")
 
     with path.open(encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}

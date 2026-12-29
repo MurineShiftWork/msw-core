@@ -12,8 +12,10 @@ import yaml
 
 pytest.importorskip("murineshiftwork.output")
 
-from murineshiftwork.config import RunRequest, load_config, resolve  # noqa: E402
+from murineshiftwork.config import RunRequest  # noqa: E402
 from murineshiftwork.config.frozen import thaw  # noqa: E402
+from murineshiftwork.config.layered import load_layered  # noqa: E402
+from murineshiftwork.config.layered_resolve import resolve_layered  # noqa: E402
 
 from murineshiftwork.logic.config import io as config_io  # noqa: E402
 from murineshiftwork.logic.config.models import ValveCalibration  # noqa: E402
@@ -83,20 +85,38 @@ def _tree(root: Path) -> Path:
     return root
 
 
-@pytest.fixture(params=[False])
-def recorder(tmp_path: Path, request):
-    root = _tree(tmp_path / "tree")
-    run = resolve(
-        load_config(root).document,
+def load_config(root: Path, extra_files: tuple[Path, ...] = ()) -> Any:
+    return load_layered(root, extra_files)
+
+
+def _prepared(
+    root: Path | None,
+    *,
+    extra_files: tuple[Path, ...] = (),
+    simulated: bool = False,
+    state_write: str = "tree",
+) -> SimpleNamespace:
+    """What the recorder reads of a prepared run (the seam the runner fills)."""
+    loaded = load_layered(root, extra_files)
+    run = resolve_layered(
+        loaded,
         RunRequest.session("s", SUBJECT, "t"),
         package_defaults={},
         known_tasks=["t"],
     ).run
-    prepared = SimpleNamespace(
+    return SimpleNamespace(
         run=run,
-        bound=SimpleNamespace(boxes=thaw(run.boxes), simulated=request.param),
-        config_root=str(root),
+        bound=SimpleNamespace(boxes=thaw(run.boxes), simulated=simulated),
+        config_root=str(root) if state_write == "tree" else "",
+        state_write=state_write,
+        document=loaded.document,
     )
+
+
+@pytest.fixture(params=[False])
+def recorder(tmp_path: Path, request):
+    root = _tree(tmp_path / "tree")
+    prepared = _prepared(root, simulated=request.param)
     session = tmp_path / "session"
     session.mkdir()
     rec = StateRecorder(prepared)
@@ -137,6 +157,9 @@ def test_v2_state_calls_are_recorded_then_applied_to_the_tree(recorder, tmp_path
     state = load_config(tree).document.subjects[SUBJECT].state
     assert state.tasks["t"] == {"curriculum": {"level": 5}}
     assert state.updated.run_id == recorder.run_id
+    # one state file per subject: written where the subject's state was read
+    assert "level: 5" in (tree / "state" / "s.yaml").read_text()
+    assert not (tree / "state" / f"{SUBJECT}.yaml").exists()
     assert active_recorder() is None
     assert recorder.finish() == {}  # once
 
@@ -244,16 +267,7 @@ def test_state_is_applied_before_the_post_task_hooks(monkeypatch, tmp_path):
 
 def test_an_update_before_the_session_exists_is_written_on_attach(tmp_path):
     root = _tree(tmp_path / "tree")
-    run = resolve(
-        load_config(root).document,
-        RunRequest.session("s", SUBJECT, "t"),
-        package_defaults={},
-        known_tasks=["t"],
-    ).run
-    prepared = SimpleNamespace(
-        run=run, bound=SimpleNamespace(boxes=thaw(run.boxes)), config_root=str(root)
-    )
-    rec = StateRecorder(prepared)
+    rec = StateRecorder(_prepared(root))
     rec.activate()
     try:
         assert config_io.load_subject_config("x", SUBJECT).task_state["t"]["curriculum"]
@@ -332,3 +346,76 @@ def test_a_failed_apply_is_recorded_in_the_session_yaml(
         "pending": 2,
         "file": "base.msw.state.jsonl",
     }
+
+
+def _state_text(root: Path) -> dict[str, str]:
+    return {p.name: p.read_text() for p in sorted((root / "state").glob("*.yaml"))}
+
+
+def test_a_returned_run_writes_nothing_and_returns_the_state(tmp_path):
+    root = _tree(tmp_path / "tree")
+    before = _state_text(root)
+    rec = StateRecorder(_prepared(root, state_write="return"))
+    rec.activate()
+    (tmp_path / "s").mkdir()
+    rec.attach(str(tmp_path / "s"), "b")
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 6}})
+    assert config_io.update_valve_calibration("x", "s", 2, _cal()) is True
+    record = rec.finish()
+    assert len(record["applied"]) == 2 and not record["conflicts"]
+    assert _state_text(root) == before  # nothing on disk
+    returned = rec.returned
+    assert returned is not None and returned["subject"] == SUBJECT
+    doc = returned["document"]
+    assert doc["subjects"][SUBJECT]["state"]["tasks"]["t"] == {
+        "curriculum": {"level": 6}
+    }
+    valve = doc["machines"]["rig"]["boxes"]["box"]["valves"]["2"]["calibration"]
+    assert valve["provenance"]["run_id"] == rec.run_id
+    assert returned["basis"] == rec.basis != returned["revision"]
+
+    # the requester submits it with the next run: it is that run's state
+    submitted = tmp_path / "returned.yaml"
+    submitted.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    again = _prepared(root, extra_files=(submitted,), state_write="return")
+    assert again.run.state_revision == returned["revision"]
+    assert again.run.state == {"curriculum": {"level": 6}}
+
+
+def test_a_simulated_returned_run_returns_the_state_it_started_from(tmp_path):
+    root = _tree(tmp_path / "tree")
+    rec = StateRecorder(_prepared(root, simulated=True, state_write="return"))
+    rec.activate()
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 6}})
+    record = rec.finish()
+    assert {n["reason"] for n in record["not_applied"]} == {"simulated run"}
+    assert rec.returned["revision"] == rec.basis
+
+
+def test_a_run_on_state_from_a_file_older_than_the_tree_gives_conflicts(tmp_path):
+    root = _tree(tmp_path / "tree")
+    older = tmp_path / "older.yaml"
+    older.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 3,
+                "subjects": {
+                    SUBJECT: {"state": {"tasks": {"t": {"curriculum": {"level": 1}}}}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    rec = StateRecorder(_prepared(root, extra_files=(older,)))
+    rec.activate()
+    (tmp_path / "s").mkdir()
+    rec.attach(str(tmp_path / "s"), "b")
+    assert config_io.load_subject_config("x", SUBJECT).task_state["t"] == {
+        "curriculum": {"level": 1}
+    }
+    config_io.save_subject_task_state("x", SUBJECT, "t", {"curriculum": {"level": 2}})
+    record = rec.finish()
+    # the tree's state is not the file's: recorded as a conflict, never silent
+    [conflict] = record["conflicts"]
+    assert conflict["path"] == "/state/tasks/t/curriculum"
+    assert "level: 2" in (root / "state" / "s.yaml").read_text()

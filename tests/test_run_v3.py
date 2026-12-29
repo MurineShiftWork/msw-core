@@ -15,6 +15,7 @@ from murineshiftwork.cli.parser import parse_args  # noqa: E402
 from murineshiftwork.hooks.base import TaskHook  # noqa: E402
 from murineshiftwork.hooks.context import HookContext  # noqa: E402
 from murineshiftwork.logic import run_v3  # noqa: E402
+from murineshiftwork.logic.migrate.aliases import AliasTable  # noqa: E402
 
 
 class _Hook(TaskHook):
@@ -123,6 +124,11 @@ def test_the_cli_takes_the_tree_migrate_dir_and_extra_files() -> None:
     check_v3_args(args)
 
 
+def test_every_ts_flag_is_kept() -> None:
+    args = _args("-ts", "a=1", "b=2", "-ts", "c=3")
+    assert args["task_settings_overrides"] == ["a=1", "b=2", "c=3"]
+
+
 def test_the_cli_takes_host_values_for_one_run() -> None:
     args = _args(
         "--host-set", "paths.data=/d", "--host-set", "services.labwatch.url=https://x"
@@ -170,9 +176,9 @@ def test_real_subjects_and_calibration_tasks_run(change: dict) -> None:
     ("argv", "message"),
     [
         (["--v3", ""], "--v3 needs the schema 3 config tree"),
-        (["--v3-migrate", "m"], "--v3-migrate without --v3"),
-        (["--v3-file", "f.yaml"], "--v3-file without --v3"),
+        (["--v3-migrate", "m"], "--v3-migrate without --v3 or --v3-file"),
         (["--host-set", "paths.data=/d"], "--host-set without --v3"),
+        (["--state-to", "return"], "--state-to without --v3"),
     ],
 )
 def test_v3_options_without_a_tree_are_refused(argv: list[str], message: str) -> None:
@@ -182,6 +188,41 @@ def test_v3_options_without_a_tree_are_refused(argv: list[str], message: str) ->
     args = parse_args(["run", "-t", "task-a", "-s", "_test_subject", *argv])
     with pytest.raises(V3ArgsError, match=message):
         _check_v3_options(args)
+
+
+def test_run_files_alone_are_a_schema_3_run_without_a_tree() -> None:
+    from murineshiftwork.cli import _check_v3_options
+
+    args = parse_args(
+        ["run", "-t", "task-a", "-s", "_test_subject", "--v3-file", "f.yaml"]
+    )
+    _check_v3_options(args)
+    assert args["config_v3"] == ""
+    assert args["v3_files"] == ["f.yaml"]
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ({"has_tree": True}, ("tree", "default")),
+        ({"has_tree": False}, ("return", "default")),
+        ({"has_tree": True, "policy": "return"}, ("return", "host policy")),
+        ({"has_tree": True, "policy": "return", "cli": "tree"}, ("tree", "--state-to")),
+        ({"has_tree": True, "cli": "tree", "request": True}, ("return", "request")),
+    ],
+)
+def test_where_state_goes(given: dict, expected: tuple[str, str]) -> None:
+    assert run_v3.state_write_target(**given) == expected
+
+
+def test_state_cannot_go_to_a_tree_the_run_has_not() -> None:
+    with pytest.raises(run_v3.RunV3Error, match="needs a config tree"):
+        run_v3.state_write_target(has_tree=False, cli="tree")
+
+
+def test_a_config_needs_a_tree_or_files(tmp_path) -> None:
+    with pytest.raises(run_v3.RunV3Error, match="give a config tree"):
+        run_v3.V3Config(None, tmp_path)
 
 
 def test_the_migrate_dir_may_come_from_the_environment(
@@ -308,6 +349,45 @@ def test_ts_becomes_the_requests_run_level() -> None:
     combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
     request = bridge.request(combo, overrides=_overrides("t", "n_max_trials=5"))
     assert request.overrides == {"tasks": {"t": {"n_max_trials": 5}}}
+
+
+def _bridge() -> Any:
+    from murineshiftwork.logic.migrate.aliases import AliasTable
+    from murineshiftwork.logic.migrate.equivalence import Equivalence
+
+    bridge = Equivalence.__new__(Equivalence)
+    bridge.table = AliasTable(_TABLE)
+    return bridge
+
+
+def test_ts_takes_schema_3_paths_and_the_tasks_v2_keys() -> None:
+    v2, schema3 = run_v3.split_task_settings(
+        AliasTable(_TABLE),
+        "t",
+        ["n_max_trials=5", "barcode.bits=20", "window.size=3", "tasks.t.x=1"],
+    )
+    assert v2 == ["n_max_trials=5"]
+    assert schema3 == ["barcode.bits=20", "window.size=3", "tasks.t.x=1"]
+
+
+def test_ts_v2_keys_and_schema_3_paths_are_one_run_level() -> None:
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    items = ["n_max_trials=5", "barcode.bits=20", "window.size=3"]
+    request = run_v3.task_settings_request(_bridge(), combo, items, state_basis="r1")
+    assert request.overrides == {
+        "tasks": {"t": {"n_max_trials": 5, "window": {"size": 3}}},
+        "barcode": {"bits": 20},
+    }
+    assert list(request.sets) == items  # recorded as given
+    assert request.state_basis == "r1"
+
+
+def test_a_ts_set_naming_a_level_is_refused() -> None:
+    from murineshiftwork.config.errors import ConfigError
+
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    with pytest.raises(ConfigError, match="names no level"):
+        run_v3.task_settings_request(_bridge(), combo, ["setup:barcode.bits=20"])
 
 
 @pytest.mark.parametrize(
@@ -496,3 +576,59 @@ def test_the_data_dir_is_minus_o_then_the_host_then_the_v2_default(
     assert data_dir(cli) == ("/cli", "--host-set")
     none = SimpleNamespace(paths={}, host_set={})
     assert data_dir(none) == (str(tmp_path / "v2"), "v2 default")
+
+
+def test_the_start_summary_names_state_and_each_essential_override() -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.config.provenance import Override, ValueOrigin
+
+    from murineshiftwork.logic.run_v3 import PreparedRun, config_block, summary_lines
+
+    override = Override(
+        pointer="/devices/bpod/port",
+        value="COM9",
+        origin=ValueOrigin(kind="config", level="machine", file="rig.yaml", line=4),
+        replaced=(
+            ValueOrigin(
+                kind="config",
+                level="machine",
+                file="machines/m.yaml",
+                line=9,
+                value="COM6",
+            ),
+        ),
+    )
+    run = SimpleNamespace(
+        task=SimpleNamespace(name="t"),
+        procedure=None,
+        mode="short",
+        subject=SimpleNamespace(name="s1"),
+        setup=SimpleNamespace(name="setup-a"),
+        schema_version=3,
+        payload_sha256="p",
+        source=SimpleNamespace(model_dump=lambda **_: {}),
+        resolved_by={},
+        run_id="r",
+    )
+    request = SimpleNamespace(files=(), sets=("barcode.bits=20",))
+    prepared = PreparedRun(
+        request,
+        run,
+        None,
+        {},
+        None,
+        tree="/cfg",
+        overrides=(override,),
+        state_write="return",
+        state_write_from="--state-to",
+        state_source="state/s1.yaml",
+    )
+    lines = summary_lines(prepared)
+    assert lines[0] == "run: setup setup-a subject s1 t mode short"
+    assert "state: from state/s1.yaml; written to return (--state-to)" in lines
+    assert any(
+        "/devices/bpod/port = 'COM9'" in line and "'COM6'" in line for line in lines
+    )
+    block = config_block(prepared, "b")
+    assert (block["state_write"], block["overrides"]) == ("return", 1)

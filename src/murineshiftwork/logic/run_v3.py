@@ -5,11 +5,20 @@ and the runner still takes a v2 setup. Until they read a bound run directly, a s
 3 run goes through the migration's alias table backwards, the path the equivalence
 check proves on every baseline combination:
 
-1. **Resolve** with :class:`~murineshiftwork.logic.migrate.equivalence.Equivalence`:
-   the tree (plus extra files), the task package's level 0 and modes through the
-   alias table, as the equivalence check resolves.
-2. **Bind** on this host (:func:`~murineshiftwork.logic.bind.bind`).
-3. **Translate** the bound run into the runner's input: the v2 task settings
+1. **Load** the master document (``load_layered``): the config tree's files and the
+   run's ``-f`` files (``--v3-file``), or the ``-f`` files alone with no tree. Every
+   file is read and indexed by name; the run's arguments select the setup, subject,
+   task and mode by name, whichever file defines them. ``-f`` files follow the tree
+   files in command-line order: they may define any owner, override what the tree
+   wrote (the replaced value is kept for provenance), hold the ``run:`` section, and
+   carry the subject's state.
+2. **Resolve** by the run's level order (``resolve_layered``) with the task package's
+   level 0, modes, presets, ``requires`` and version as resolve inputs, and the host's
+   machine, which must be the setup's (:class:`~.migrate.equivalence.Equivalence`).
+   The essential parameters a later level overrode are printed at the start of the
+   run and recorded in ``run.json`` (``overrides``).
+3. **Bind** on this host (:func:`~murineshiftwork.logic.bind.bind`).
+4. **Translate** the bound run into the runner's input: the v2 task settings
    (:func:`v2_task_settings`, holding exactly the keys v2 would have had: the ones
    the package declares for the run, and the ones a config level set), and a v2
    ``SetupConfig`` built from the bound devices, box and cameras. The v2 code then
@@ -18,15 +27,19 @@ check proves on every baseline combination:
    ``settings.tasks.<task>`` (or the procedure's ``settings.procedures.<p>``) that
    the table cannot carry back refuses the run (:func:`unmapped_settings`): the
    task would never see it, while ``run.json`` would record it as in force.
-4. **Hooks** are named in schema 3 (``settings.hooks.<name>``) and found through the
+5. **Hooks** are named in schema 3 (``settings.hooks.<name>``) and found through the
    ``msw.hooks`` entry point group; ``enabled: false`` leaves one out.
-5. **Run-level settings (``-ts``):** ``-ts KEY=VALUE`` takes the v2 flat keys the
-   task reads, typed as v2 types them. The keys are converted through the alias
-   table exactly as the package's defaults are (:func:`run_overrides`) and become the
-   request's ``overrides``: the run level, above every config level, with provenance
-   ``run`` in ``run.json``. A key the table does not alias, or one with no config
-   leaf (derived at bind, dropped), is refused: it has no schema 3 meaning to set.
-6. **Records:** the runner writes ``<base>.msw.run.json`` and
+6. **Run-level settings (``-ts``)** are values of this run, above every config
+   level, recorded in ``run.json`` (``request.sets``, provenance ``cli:--set``)
+   (:func:`task_settings_request`). A key is a schema 3 settings path
+   (``barcode.bit_duration_s``, a task's own ``reward.amount``) or a v2 key of the
+   task the alias table names (``reward_amount_ul``), converted as the package's
+   defaults are. A v2 key the table derives at bind or dropped is refused.
+7. **State write-back** (``state_write``): ``tree`` applies the run's state
+   updates to the config tree's ``state/`` under its lock; ``return`` writes
+   nothing on disk and the session's result carries the updated state document and
+   its revision (:func:`state_write_target`).
+8. **Records:** the runner writes ``<base>.msw.run.json`` and
    ``<base>.msw.bound.json`` once the acquisition folder exists, and the session
    YAML gets the ``config`` block with their hashes.
 
@@ -74,11 +87,26 @@ class PreparedRun:
     """Where the session's data goes, and what chose it (``data_from``)."""
     data_from: str = ""
     config_root: str = ""
-    """The tree the run was resolved from, where its state is applied."""
+    """The tree the run's state is applied to: the config tree under
+    ``state_write: tree``, else empty."""
+    tree: str = ""
+    """The config tree the run was resolved from; empty for a run from files."""
     migrate: dict[str, Any] = field(default_factory=dict)
     """The map and alias table that translated the run: path and content hashes."""
     state_dirty: bool | None = None
     """Whether the tree's ``state/`` differed from its revision (None outside git)."""
+    overrides: tuple[Any, ...] = ()
+    """Essential parameters a later level overrode (``Resolution.overrides``)."""
+    state_write: str | None = None
+    """Where the run's state updates (subject state, valve calibrations) go:
+    ``tree`` or ``return``."""
+    state_write_from: str = ""
+    """What chose ``state_write``: ``default``, ``host policy``, ``--state-to``,
+    ``request``."""
+    state_source: str | None = None
+    """The file or entry the subject's state came from."""
+    document: Any = None
+    """The loaded config document, whose state a ``return`` run applies to."""
 
 
 def data_dir(bound: Any, out_path: str = "") -> tuple[str, str]:
@@ -165,27 +193,74 @@ def state_dirty(root: Path) -> bool | None:
         return None
 
 
+STATE_WRITE: Final = ("tree", "return")
+"""Where a run's state updates go (``state_write``)."""
+
+
+def state_write_target(
+    *,
+    has_tree: bool,
+    policy: str | None = None,
+    cli: str | None = None,
+    request: bool = False,
+) -> tuple[str, str]:
+    """Where a run's state updates go, and what chose it.
+
+    A request (an agent's run) always returns its state. Otherwise ``--state-to``
+    wins, then the host file's ``policy.state_write``, then the default: ``tree``
+    when the run has a config tree, else ``return``.
+
+    Raises:
+        RunV3Error: ``tree`` for a run without a config tree.
+    """
+    if request:
+        return "return", "request"
+    if cli:
+        target, why = cli, "--state-to"
+    elif policy:
+        target, why = policy, "host policy"
+    else:
+        target, why = ("tree" if has_tree else "return"), "default"
+    if target not in STATE_WRITE:
+        raise RunV3Error(f"state_write {target!r}: one of {list(STATE_WRITE)}")
+    if target == "tree" and not has_tree:
+        raise RunV3Error(
+            f"state_write tree ({why}) needs a config tree (--v3 ROOT) to write "
+            "state into; this run has none (use --state-to return)"
+        )
+    return target, why
+
+
 class V3Config:
-    """A schema 3 tree with the migration map and alias table that run it.
+    """A schema 3 master document with the migration map and alias table that run it.
 
     Args:
-        root: the schema 3 config tree.
+        root: the schema 3 config tree; ``None`` (or ``""``) for a run from
+            ``extra_files`` alone.
         migrate_dir: directory holding ``map.yaml`` and ``aliases.yaml``.
-        extra_files: files merged after the tree, in order.
+        extra_files: the run's ``-f`` files, loaded after the tree, in order.
         task_dirs: extra directories of ``<task>/task.yaml`` (before installed ones).
     """
 
     def __init__(
         self,
-        root: str | Path,
+        root: str | Path | None,
         migrate_dir: str | Path,
         extra_files: Sequence[str | Path] = (),
         task_dirs: Sequence[str | Path] = (),
     ) -> None:
+        from murineshiftwork.config import RunSource
+
         from murineshiftwork.logic.migrate import equivalence as eq
 
-        if not (Path(root) / "setups").is_dir():
+        tree = Path(root) if root else None
+        if tree is not None and not (tree / "setups").is_dir():
             raise RunV3Error(f"{root} is not a schema 3 config tree (no setups/)")
+        if tree is None and not extra_files:
+            raise RunV3Error(
+                "no config: give a config tree (--v3 ROOT) or the run's files "
+                "(--v3-file)"
+            )
         for extra in extra_files:
             if not Path(extra).is_file():
                 raise RunV3Error(f"{extra} not found (--v3-file)")
@@ -196,7 +271,7 @@ class V3Config:
         texts = {n: (migrate / n).read_bytes() for n in ("map.yaml", "aliases.yaml")}
         map_data = yaml.safe_load(texts["map.yaml"].decode("utf-8-sig")) or {}
         aliases = yaml.safe_load(texts["aliases.yaml"].decode("utf-8-sig")) or {}
-        self.root = Path(root)
+        self.root = tree
         self.migrate = {
             "path": str(migrate.resolve()),
             "map_sha256": _sha256(texts["map.yaml"]),
@@ -209,10 +284,10 @@ class V3Config:
             aliases,
             eq.find_task_dirs([Path(p) for p in task_dirs]),
             extra_files=[Path(p) for p in extra_files],
-            source=tree_source(self.root),
-            labelled=True,
+            source=tree_source(self.root) if self.root else RunSource(kind="files"),
+            reference_root=Path(extra_files[0]).parent if not self.root else None,
         )
-        self.state_dirty = state_dirty(self.root)
+        self.state_dirty = state_dirty(self.root) if self.root else None
 
     def prepare(
         self,
@@ -226,18 +301,27 @@ class V3Config:
         now: datetime | None = None,
         task_settings: Sequence[str] = (),
         host_set: Sequence[str] = (),
+        state_to: str | None = None,
+        state_basis: str | None = None,
+        request_entry: bool = False,
     ) -> PreparedRun:
         """Resolve, bind and translate one run.
 
-        ``task_settings`` are ``-ts`` strings (:func:`run_overrides`); ``host_set``
-        are ``--host-set`` strings, merged over the host file for this run.
+        ``task_settings`` are ``-ts`` strings (:func:`task_settings_request`);
+        ``host_set`` are ``--host-set`` strings, merged over the host file for this
+        run. ``state_to`` is ``--state-to``, ``state_basis`` the state revision the
+        requester based the run on, ``request_entry`` a run started by a request
+        (an agent's), which always returns its state.
 
         Raises:
-            RunV3Error: the combination is not in the tree, or a hook is unknown.
-            ConfigError: the tree refuses the run.
+            RunV3Error: the combination is not in the config, a hook is unknown,
+                or the state cannot go where it is asked to.
+            ConfigError: the config refuses the run (``StaleStateError``: the
+                state in force is not the one the requester based it on).
             BindError: this host cannot run it.
         """
         from murineshiftwork.config.frozen import thaw
+        from murineshiftwork.config.host import load_host_file
 
         from murineshiftwork.logic.bind import bind
         from murineshiftwork.logic.migrate.view import RunView, v2_task_settings
@@ -245,7 +329,9 @@ class V3Config:
         combo = {"setup": setup, "subject": subject, "task": task, "mode": mode}
         why = self.bridge.skip_reason(combo)
         if why:
-            raise RunV3Error(f"{setup}/{subject}/{task}: {why}")
+            raise RunV3Error(
+                f"{setup}/{subject}/{task}: {why.replace('tree', 'config')}"
+            )
         if not self.bridge.packages[task].found:
             logger.warning("%s: no package task.yaml found; level 0 is empty", task)
         # only this run's package: another task's package does not stop it
@@ -253,13 +339,29 @@ class V3Config:
             raise RunV3Error(
                 "task package: " + "; ".join(self.bridge.packages[task].problems)
             )
-        overrides = run_overrides(self.bridge.table, task, task_settings)
-        request = self.bridge.request(combo, overrides=overrides, files=self.files)
-        run = self.bridge.resolve_combo(combo, request=request)
+        host = load_host_file() if host is None else host
+        request = task_settings_request(
+            self.bridge,
+            combo,
+            task_settings,
+            files=self.files,
+            state_basis=state_basis,
+        )
+        resolution = self.bridge.resolution(
+            combo, request=request, machine=host.machine
+        )
+        run = resolution.run
         _refuse_unmapped(self.bridge.table, task, run)
+        # subject state and valve calibrations alike
+        state_write, state_from = state_write_target(
+            has_tree=self.root is not None,
+            policy=host.policy.state_write,
+            cli=state_to,
+            request=request_entry,
+        )
         bound = bind(run, host, simulate=simulate, now=now, host_set=host_set)
         pkg = self.bridge.packages[task]
-        host_paths = {"config": str(self.root), **bound.paths}
+        host_paths = {"config": str(self.root or ""), **bound.paths}
         view = RunView(
             task=task,
             settings=bound.settings,
@@ -283,9 +385,15 @@ class V3Config:
             settings,
             setup_config,
             hooks,
-            config_root=str(self.root),
+            config_root=str(self.root) if state_write == "tree" else "",
+            tree=str(self.root or ""),
             migrate=dict(self.migrate),
             state_dirty=self.state_dirty,
+            overrides=resolution.overrides,
+            state_write=state_write,
+            state_write_from=state_from,
+            state_source=resolution.state_source,
+            document=self.bridge.document,
         )
 
     def setup_camera_groups(
@@ -306,24 +414,23 @@ class V3Config:
         the bound run gives this host's paths (the data dir).
 
         Raises:
-            RunV3Error: the setup is not in the tree.
-            ConfigError: the tree refuses the setup.
+            RunV3Error: the setup is not in the config.
+            ConfigError: the config refuses the setup.
             BindError: this host cannot bind it (another machine's setup).
         """
-        from murineshiftwork.config import RunRequest, resolve
+        from murineshiftwork.config import RunRequest
         from murineshiftwork.config.frozen import thaw
+        from murineshiftwork.config.layered_resolve import resolve_layered
 
         from murineshiftwork.logic.bind import bind
         from murineshiftwork.logic.migrate.view import RunView, v2_camera_groups
 
-        if not (self.root / "setups" / f"{setup}.yaml").is_file():
-            raise RunV3Error(f"no setup {setup!r} in {self.root / 'setups'}")
-        run = resolve(
-            self.bridge.document,
-            RunRequest.check_run(setup),
-            load_reference=self.bridge.load_reference,
-            claims=self.bridge.claims,
-        ).run
+        if setup not in self.bridge.document.setups:
+            raise RunV3Error(f"no setup {setup!r} in the config")
+        kw: dict[str, Any] = {"claims": self.bridge.claims}
+        if self.bridge.load_reference is not None:
+            kw["load_reference"] = self.bridge.load_reference
+        run = resolve_layered(self.bridge.loaded, RunRequest.check_run(setup), **kw).run
         bound = bind(run, host, simulate=True, host_set=host_set)
         view = RunView(
             task="",
@@ -332,7 +439,7 @@ class V3Config:
             uses=thaw(run.uses),
             devices=bound.devices,
             boxes=bound.boxes,
-            host_paths={"config": str(self.root), **bound.paths},
+            host_paths={"config": str(self.root or ""), **bound.paths},
             package={},
             procedure=None,
         )
@@ -439,6 +546,67 @@ def _refuse_unmapped(table: Any, task: str, run: Any) -> None:
             "settings refused under --v3 (the task would not see them): "
             + "; ".join(problems)
         )
+
+
+CORE_SETTINGS: Final = ("barcode", "cameras", "sound", "hooks", "calibration_policy")
+"""Settings keys core owns; a ``-ts`` key starting with one is a schema 3 path."""
+
+
+def split_task_settings(
+    table: Any, task: str, items: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """``-ts`` strings as ``(v2 keys, schema 3 paths)``.
+
+    A key starting with a core settings key, ``tasks`` or ``procedures`` is a
+    schema 3 path; a key the alias table names for ``task`` (or a parent of it) is
+    a v2 key; any other key is the task's own schema 3 key.
+    """
+    v2: list[str] = []
+    schema3: list[str] = []
+    for item in items:
+        key = item.strip().strip("'\"").partition("=")[0].strip()
+        first = key.split(".", 1)[0]
+        if first in (*CORE_SETTINGS, "tasks", "procedures"):
+            schema3.append(item)
+        elif table.lookup_prefix(task, key) is not None:
+            v2.append(item)
+        else:
+            schema3.append(item)
+    return v2, schema3
+
+
+def task_settings_request(
+    bridge: Any,
+    combo: Mapping[str, Any],
+    items: Sequence[str],
+    *,
+    files: Sequence[Any] = (),
+    state_basis: str | None = None,
+) -> Any:
+    """The run's request with its ``-ts`` strings as run-level settings.
+
+    v2 keys are converted through the alias table as the package's defaults are
+    (:func:`run_overrides`); schema 3 paths are ``--set`` strings
+    (``RunRequest.with_sets``: a key that is not a core settings key belongs to the
+    run's task or procedure). Every string is recorded in ``request.sets``, in the
+    order given.
+
+    Raises:
+        RunV3Error: a v2 key the table derives at bind, dropped, or overlapping
+            another (:func:`run_overrides`).
+        ConfigError: a malformed schema 3 string, or one naming a level.
+    """
+    from murineshiftwork.config.frozen import thaw
+
+    task = combo["task"]
+    v2, schema3 = split_task_settings(bridge.table, task, items)
+    overrides = run_overrides(bridge.table, task, v2)
+    request = bridge.request(combo, overrides=overrides, files=files)
+    data = thaw(request.with_sets(schema3).model_dump())
+    data["sets"] = [str(i) for i in items]
+    if state_basis is not None:
+        data["state_basis"] = state_basis
+    return type(request).model_validate(data)
 
 
 def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]:
@@ -622,6 +790,9 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
         "data_dir": {"path": prepared.data_dir, "from": prepared.data_from},
         "files": [f.model_dump(mode="json") for f in prepared.request.files],
         "migrate": prepared.migrate,
+        "state_write": prepared.state_write,
+        "state_source": prepared.state_source,
+        "overrides": len(prepared.overrides),
     }
 
 
@@ -631,10 +802,76 @@ def write_records(prepared: PreparedRun, session_dir: str, basename: str) -> dic
     from murineshiftwork.session_model import RunRecord
 
     connector = FilesConnector(session_dir, basename)
-    connector.store_run(RunRecord(request=prepared.request, resolved=prepared.run))
+    connector.store_run(
+        RunRecord(
+            request=prepared.request,
+            resolved=prepared.run,
+            overrides=list(prepared.overrides),
+            state_write=prepared.state_write,
+        )
+    )
     record = prepared.bound.to_record(bound_at=datetime.now(UTC))
     connector.store_bound(record)
     logging.info(
         "Schema 3 run records: %s", ", ".join(sorted(connector.files.values()))
     )
     return config_block(prepared, record.sha256())
+
+
+def _origin(origin: Any) -> str:
+    where = origin.file or origin.origin or origin.kind
+    where = f"{where}:{origin.line}" if origin.line else str(where)
+    return f"{origin.level} {where}" if origin.level else where
+
+
+def summary_lines(prepared: PreparedRun) -> list[str]:
+    """The run's start summary as text: what it runs, from where, where its state
+    goes, and every essential override (value, origin, what it replaced)."""
+    run = prepared.run
+    what = run.task.name if run.task else f"procedure {run.procedure.name}"
+    choice = run.mode or (run.procedure.preset if run.procedure else None)
+    subject = f" subject {run.subject.name}" if run.subject else ""
+    files = [f.path for f in prepared.request.files]
+    config = f"tree {prepared.tree}" if prepared.tree else "no tree"
+    lines = [
+        f"run: setup {run.setup.name}{subject} {what}"
+        + (f" mode {choice}" if choice else ""),
+        f"config: {config}" + (f"; -f {', '.join(files)}" if files else ""),
+        f"state: from {prepared.state_source or 'none'}; written to "
+        f"{prepared.state_write or '-'} ({prepared.state_write_from or '-'})",
+    ]
+    if prepared.request.sets:
+        lines.append(f"-ts: {' '.join(prepared.request.sets)}")
+    if prepared.overrides:
+        lines.append(f"essential overrides ({len(prepared.overrides)}):")
+        lines += [f"  {o.describe()}" for o in prepared.overrides]
+    return lines
+
+
+def print_run_summary(prepared: PreparedRun) -> None:
+    """Log the start summary (INFO, so the console and the log both have it), then
+    print a table of the essential overrides, each with the value in force, where
+    it came from and what it replaced."""
+    from rich import get_console
+    from rich.table import Table
+
+    for line in summary_lines(prepared):
+        logger.info("%s", line)
+    if not prepared.overrides:
+        return
+    console = get_console()
+    table = Table(
+        title=f"Essential parameters overridden ({len(prepared.overrides)})",
+        title_justify="left",
+        show_lines=False,
+    )
+    for column in ("parameter", "value", "from", "replaced"):
+        table.add_column(column, overflow="fold")
+    for o in prepared.overrides:
+        table.add_row(
+            o.pointer,
+            repr(o.value),
+            _origin(o.origin),
+            "; ".join(f"{r.value!r} ({_origin(r)})" for r in o.replaced),
+        )
+    console.print(table)
