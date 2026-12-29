@@ -805,6 +805,12 @@ class TaskProcess:
             update_session_yaml(
                 self.session_paths["session_file_path"], state_apply=record
             )
+        returned = getattr(recorder, "returned", None)
+        if returned and self.session_paths:
+            # state_write: return: the updated state travels with the session only
+            update_session_yaml(
+                self.session_paths["session_file_path"], state_return=returned
+            )
 
     def _end_status(self, exc_type, task_exc) -> str:
         """The acquisition's session-manifest status at exit.

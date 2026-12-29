@@ -221,15 +221,19 @@ def _add_task_mode_args(parser):
         "--task-settings",
         metavar="KEY=VALUE",
         nargs="+",
+        action="extend",  # -ts a=1 -ts b=2 keeps both
         dest="task_settings_overrides",
         default=[],
         help=(
             "Task-settings key-value overrides (highest priority). "
             "Dotted keys set nested settings. "
             "Example: -ts reward_amount_ul=3 stop.max_trials.value=200. "
-            "With --v3 the keys convert through the alias table into the run "
-            "level (recorded in run.json with provenance 'run'); keys with no "
-            "schema 3 setting are refused"
+            "With --v3 or --v3-file a key is a schema 3 settings path "
+            "(barcode.bit_duration_s, a task's own reward.amount) or a v2 key of "
+            "the task (converted through the alias table); either is a value of "
+            "this run, above every config level, recorded in run.json "
+            "(request.sets, provenance cli:--set). v2 keys with no schema 3 "
+            "setting are refused"
         ),
     )
 
@@ -263,7 +267,9 @@ def _add_meta_args(parser):
 def _add_v3_args(p):  # type: ignore[no-untyped-def]
     g = p.add_argument_group(
         "schema 3 config",
-        "Run from a schema 3 tree instead of the v2 config dir. Host facts (paths, "
+        "Run from a schema 3 config instead of the v2 config dir: a tree (--v3), "
+        "the run's own files (--v3-file), or both. Every file is read and its "
+        "setups, subjects, tasks and modes are found by name. Host facts (paths, "
         "service endpoints, secrets) come from the host file (MSW_MACHINE_CONFIG, "
         "else ~/.msw-machine.yaml); --host-set changes paths and endpoints for one "
         "run without editing it.",
@@ -288,7 +294,20 @@ def _add_v3_args(p):  # type: ignore[no-untyped-def]
         default=[],
         dest="v3_files",
         metavar="FILE",
-        help="Extra schema 3 file merged after the tree (repeatable), e.g. rig-local",
+        help="A schema 3 file of this run (repeatable), loaded after the tree in the "
+        "order given: it may define or override any machine, setup, subject, task "
+        "or procedure, hold the run: section, and carry a subject's state. Without "
+        "--v3 the run's config comes from these files alone",
+    )
+    g.add_argument(
+        "--state-to",
+        choices=("tree", "return"),
+        default=None,
+        dest="state_to",
+        help="Where the run's state updates (subject state, valve calibrations) go: "
+        "tree (the config tree's state/) or return (nothing on disk; the session "
+        "YAML's state_return holds the updated state and its revision). Default: "
+        "the host file's policy.state_write, else tree with --v3, return without",
     )
     g.add_argument(
         "--host-set",
@@ -455,6 +474,9 @@ def make_subparser_run(sub_parsers):
     msw run --v3 ROOT --setup setup-x -t task_name -s subject_name \\
         --host-set paths.data=/mnt/scratch --host-set services.labwatch.url=URL
         (schema 3 tree; host values for this run only, the host file unchanged)
+    msw run --v3-file config.yaml --v3-file state.yaml --setup setup-x \\
+        -t task_name -s subject_name --v3-migrate DIR
+        (no tree: the config and the subject's state from files; state returned)
 
 Exit codes: 0 completed, 1 failed, 3 completed degraded (video asked for under
 camera_failure=continue, no camera recorded), 4 completed with partial camera loss

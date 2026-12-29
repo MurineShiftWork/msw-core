@@ -42,7 +42,7 @@ def run_cli(*args):
         verb = _expected_failure(args_dict, exc)
         if verb:
             command = args_dict.get("command", "")
-            logging.error("msw %s %s: %s", command, verb, str(exc).strip())
+            logging.error("msw %s %s: %s", command, verb, _failure_message(exc))
             # the traceback still reaches the central log file (debug), not the console
             logging.debug("msw %s %s", command, verb, exc_info=exc)
             sys.exit(1)
@@ -57,24 +57,31 @@ def run_cli(*args):
 
 
 def _check_v3_options(args_dict: dict) -> None:
-    """``--v3`` names a tree, and the other ``--v3-*`` options need it."""
+    """``--v3`` names a tree; ``--v3-file`` alone runs from the files, without a
+    tree (``config_v3`` becomes ``""``); the other schema 3 options need one of them.
+    """
     from murineshiftwork.cli.evaluate import V3ArgsError
 
     tree = args_dict.get("config_v3")
     if tree is not None and not str(tree).strip():
         raise V3ArgsError("--v3 needs the schema 3 config tree (got an empty value)")
+    if tree is None and args_dict.get("v3_files"):
+        args_dict["config_v3"] = ""  # a schema 3 run, from its files alone
+        return
     if tree is None:
         given = [
             option
             for option, key in (
                 ("--v3-migrate", "v3_migrate"),
-                ("--v3-file", "v3_files"),
                 ("--host-set", "host_set"),
+                ("--state-to", "state_to"),
             )
             if args_dict.get(key)
         ]
         if given:
-            raise V3ArgsError(f"{', '.join(given)} without --v3: nothing was run")
+            raise V3ArgsError(
+                f"{', '.join(given)} without --v3 or --v3-file: nothing was run"
+            )
 
 
 def _refusals() -> tuple[type[BaseException], ...]:
@@ -97,9 +104,10 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     a setup in use (``SessionLockError``), a subject config with a sticky task mode,
     and a camera failing preflight under the ``raise`` policy (any run).
 
-    Aborted: a camera failing at start under the ``raise`` policy. The session had
-    started; ``TaskProcess`` ended it as aborted (outcome, post-task hooks, manifest)
-    before the error reached the CLI, and the per-camera lines say why.
+    Aborted: a camera failing at start under the ``raise`` policy, and a package
+    the run imports that is not installed (an optional one a task feature needs,
+    such as a plotting library). The session may have started; ``TaskProcess``
+    ended it (outcome, post-task hooks, manifest) before the error reached the CLI.
     """
     from murineshiftwork.cli.evaluate import V3ArgsError
     from murineshiftwork.hardware.camera.session import CameraStartError
@@ -110,6 +118,8 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
 
     if isinstance(exc, CameraStartError):
         return "refused" if exc.phase == "preflight" else "aborted"
+    if _missing_package(exc):
+        return "aborted"
     refused = (
         V3ArgsError,
         Schema3TreeError,
@@ -121,6 +131,27 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
         return "refused"
     v3 = args_dict.get("command") == "run" and args_dict.get("config_v3") is not None
     return "refused" if v3 and isinstance(exc, _refusals()) else None
+
+
+def _missing_package(exc: BaseException) -> str | None:
+    """The top-level package a ``ModuleNotFoundError`` names, unless it is one of
+    msw's own (a broken install is a bug, with its traceback)."""
+    if not isinstance(exc, ModuleNotFoundError) or not exc.name:
+        return None
+    top = exc.name.split(".", 1)[0]
+    return None if top == "murineshiftwork" else top
+
+
+def _failure_message(exc: BaseException) -> str:
+    """The one line an expected failure prints."""
+    package = _missing_package(exc)
+    if package:
+        return (
+            f"the package {package!r} is not installed in this environment "
+            f"({exc}); install it, or the task package's extra that brings it, "
+            "and run again"
+        )
+    return str(exc).strip()
 
 
 #: v2 commands that write config files, by command and subcommand (None: all)
@@ -180,13 +211,14 @@ def _check_v2_tree(args_dict: dict) -> None:
 
 def _dispatch(args_dict: dict) -> int:
     """Evaluate run arguments (``run`` only), then call the command."""
+    if args_dict.get("command") == "run":
+        _check_v3_options(args_dict)
     _check_v2_tree(args_dict)
     # Only `run` needs the hardware/subject/task context built by evaluate_args.
     # All other commands - built-ins (init, setup, ...) and plugin subcommands
     # registered via the msw.cli entry-point group (e.g. `oe`) - dispatch
     # directly, so they must not be forced through run-task arg evaluation.
     if args_dict.get("command") == "run":
-        _check_v3_options(args_dict)
         _print_run_banner()
         if args_dict.get("config_v3") is not None:
             from murineshiftwork.cli.evaluate import evaluate_args_v3

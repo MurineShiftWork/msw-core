@@ -58,7 +58,7 @@ camera loss: same conditions, but at least one camera recorded and at least one
 requested camera did not (lost: failed at preflight or at start, or its stop did not
 save a recording, e.g. 0 frames). The log warning names the lost `group/camera` units.
 A camera whose stop saved its recording but that the health watch saw failing (gaps,
-a stalled agent) is degraded, not lost: the log and `outcome.cameras.degraded` name
+a stalled agent) recorded with gaps, not lost: the log and `outcome.cameras.gaps` name
 it, and it does not change the exit code. `--simulate` and runs
 without video exit `0`. `130` stopped by the operator (Ctrl-C), wherever it landed:
 before the task started, during it or during the shutdown; it takes precedence over `3`

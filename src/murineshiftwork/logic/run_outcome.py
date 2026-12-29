@@ -30,11 +30,11 @@ EXIT_STOPPED = 130
 
 
 def run_outcome(ctx: Any, camera_groups: Any, *, stopped: bool) -> dict[str, Any]:
-    """``{exit_code, result, cameras: {policy, recorded, lost, degraded}}`` of this run.
+    """``{exit_code, result, cameras: {policy, recorded, lost, gaps}}`` of this run.
 
     ``result`` is ``ok``, ``stopped``, ``partial_cameras`` or ``degraded``.
     ``cameras.lost``: cameras that did not record, or whose recording failed at the
-    stop. ``cameras.degraded``: recorded cameras with gaps (a subset of
+    stop. ``cameras.gaps``: recorded cameras with gaps (a subset of
     ``recorded``); they do not change the exit code or the result.
     The run asked for video when the task setting ``record_video`` is on or a
     camera session of the run holds a ``with_video`` group.
@@ -52,7 +52,7 @@ def run_outcome(ctx: Any, camera_groups: Any, *, stopped: bool) -> dict[str, Any
         "policy": policy,
         "recorded": run_recorded_cameras(),
         "lost": lost,
-        "degraded": run_degraded_cameras(),
+        "gaps": run_degraded_cameras(),
     }
 
     def out(code: int, result: str) -> dict[str, Any]:

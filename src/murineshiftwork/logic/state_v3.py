@@ -4,9 +4,21 @@ A schema 3 run never writes config. While it runs, every change a task makes to
 state goes through a :class:`StateRecorder`: it becomes a ``StateUpdate`` appended
 to the session's ``<base>.msw.state.jsonl`` (synced line by line, so a crash keeps
 what was recorded). When the session ends, :meth:`StateRecorder.finish` applies the
-run's updates to the config tree through the files connector: subject state to
-``state/<subject>.yaml``, calibrations to ``state/machines.<machine>.yaml``. What it
-did (applied, conflicts, not applied) goes into the session YAML's ``state_apply``.
+run's updates where the run's ``state_write`` says:
+
+- ``tree``: to the config tree through the files connector, under ``state/.lock``:
+  subject state into the ``state/`` file holding the subject (``state/<subject>.yaml``
+  when none does), calibrations to ``state/machines.<machine>.yaml``. Each update
+  names the revision the run started from, so state from an ``-f`` file based on an
+  older revision than the tree's gives conflicts, recorded, never silent overwrites.
+- ``return``: nothing is written on disk. The updates are applied to the state the
+  run was resolved with (:func:`~murineshiftwork.output.run_state.returned_state`)
+  and the result, the subject's whole state document with its new revision and the
+  calibrations the run set, goes into the session YAML's ``state_return``. The
+  requester stores it and submits it with the next run.
+
+What applying did (applied, conflicts, not applied) goes into the session YAML's
+``state_apply`` either way.
 
 Tasks keep calling the v2 functions (``save_subject_task_state``,
 ``load_subject_config``, ``update_valve_calibration``). While a recorder is active
@@ -85,8 +97,14 @@ class StateRecorder:
         self._lock = threading.Lock()
         self._finished = False
         self._config_root = prepared.config_root or None
+        self.state_write = getattr(prepared, "state_write", None) or (
+            "tree" if self._config_root else "return"
+        )
+        self._document = getattr(prepared, "document", None)
         self.simulated = bool(getattr(prepared.bound, "simulated", False))
         self.connector: Any = None
+        #: the session YAML's ``state_return`` (``state_write: return``), once finished
+        self.returned: dict[str, Any] | None = None
         #: why the last calibration was not recorded ("" when it was)
         self.last_refusal = ""
 
@@ -124,21 +142,12 @@ class StateRecorder:
                 return {}
             self._finished = True
             updates = list(self._updates)
+        if self.state_write == "return":
+            return self._return(updates)
         if not updates:
             return {}
         if self.simulated:
-            from murineshiftwork.session_model.state import NotApplied, StateApply
-
-            log.info(
-                "Schema 3 state: %d update(s) recorded, not applied (simulated run)",
-                len(updates),
-            )
-            return StateApply(
-                not_applied=[
-                    NotApplied(update_uuid=u.update_uuid, reason="simulated run")
-                    for u in updates
-                ]
-            ).model_dump(mode="json")
+            return self._simulated(updates).model_dump(mode="json")
         if self.connector is None:
             log.error(
                 "%d schema 3 state update(s) made before the session existed were "
@@ -166,6 +175,48 @@ class StateRecorder:
             self.connector.config_root,
         )
         return result.model_dump(mode="json")
+
+    def _simulated(self, updates: list[Any]) -> Any:
+        from murineshiftwork.session_model.state import NotApplied, StateApply
+
+        log.info(
+            "Schema 3 state: %d update(s) recorded, not applied (simulated run)",
+            len(updates),
+        )
+        return StateApply(
+            not_applied=[
+                NotApplied(update_uuid=u.update_uuid, reason="simulated run")
+                for u in updates
+            ]
+        )
+
+    def _return(self, updates: list[Any]) -> dict[str, Any]:
+        """``state_write: return``: apply to the run's own state, write nothing on
+        disk; :attr:`returned` holds the state document and its revision. A
+        simulated run returns the state it started from, every update not applied."""
+        from murineshiftwork.output.run_state import returned_state
+
+        if self._document is None or (not self.subject and not updates):
+            return {}
+        result = returned_state(
+            self._document,
+            [] if self.simulated else updates,
+            subject=self.subject or None,
+            basis=self.basis,
+            run_id=self.run_id,
+            started_at=self.started_at,
+        )
+        if self.simulated:
+            result = result.model_copy(update={"apply": self._simulated(updates)})
+        self.returned = result.model_dump(mode="json", exclude={"apply"})
+        log.info(
+            "Schema 3 state: %d of %d update(s) applied to the returned state "
+            "(revision %s); nothing written on disk",
+            len(result.apply.applied),
+            len(updates),
+            (result.revision or "-")[:12],
+        )
+        return result.apply.model_dump(mode="json") if updates else {}
 
     def failure_record(self, exc: BaseException) -> dict[str, Any]:
         """The ``state_apply`` record of an apply that raised: the error, how many

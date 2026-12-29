@@ -201,6 +201,7 @@ def _evaluate_and_load_configs(args_dict=None):
     args_dict["session_type"] = args_dict.get("session_type") or ""
     args_dict["session_version"] = _task_schema.version or None
 
+    _refuse_missing_setup(args_dict)
     args_dict["setup_config"] = load_setup_config(
         config_dir=args_dict["config_dir"],
         setup_name=args_dict.get("setup", ""),
@@ -214,6 +215,27 @@ def _evaluate_and_load_configs(args_dict=None):
     )
 
     return args_dict
+
+
+def _refuse_missing_setup(args_dict: dict) -> None:
+    """Refuse a hardware run naming a setup the config dir's ``setups/`` has no
+    file for: the run would fall back to command-line ports and fail later at the
+    hardware, or record under a typo. A simulated run keeps the fallback."""
+    from murineshiftwork.logic.errors import SetupFileMissingError
+
+    setup = args_dict.get("setup", "") or ""
+    setups = Path(args_dict.get("config_dir") or "") / "setups"
+    if args_dict.get("simulate") or not setup or setup.startswith("unknown_"):
+        return
+    if not args_dict.get("config_dir") or not setups.is_dir():
+        return
+    if (setups / f"{setup}.yaml").exists():
+        return
+    known = sorted(p.stem for p in setups.glob("*.yaml"))
+    raise SetupFileMissingError(
+        f"setup {setup!r} has no file {setups / f'{setup}.yaml'}; setups: "
+        f"{', '.join(known) or 'none'} (msw setup create {setup} makes one)"
+    )
 
 
 def _refuse_outdated_subject_config(config_dir: str, subject: str) -> None:
@@ -663,15 +685,13 @@ def _host_unavailable(
     """
     where = f"{session_type} @ {url}" if url else session_type
     if not args_dict.get("force_standalone"):
-        raise RuntimeError(
-            f"\n\n  --host {where} could not attach:\n"
-            f"  {reason}\n\n"
-            f"  Session paths cannot be determined: aborting to avoid saving\n"
-            f"  data to the wrong location.\n\n"
-            f"  Options:\n"
-            f"    1. Fix the issue (run msw oe record first, check URL)\n"
-            f"    2. Use --link-to ACQUISITION_NAME to set the path manually\n"
-            f"    3. Pass --force-standalone to intentionally run without a host\n"
+        from murineshiftwork.logic.errors import HostAttachError
+
+        raise HostAttachError(
+            f"--host {where} could not attach: {reason.strip().rstrip('.')}. "
+            "The session paths depend on it, so nothing ran. Fix it (run msw oe "
+            "record first, check the URL), set the path with --link-to "
+            "ACQUISITION_NAME, or pass --force-standalone to run without a host"
         )
     logging.warning(
         "--force-standalone: host session (%s) unavailable (%s): "
@@ -895,7 +915,7 @@ def check_v3_args(args_dict: dict) -> None:
         ValueError: no setup or migrate dir, or a v2 option the run does not take.
     """
     if not args_dict.get("setup"):
-        raise V3ArgsError("--setup is required with --v3")
+        raise V3ArgsError("--setup is required with --v3 or --v3-file")
     ignored = [
         flag
         for flag, key, default in _V3_IGNORED_FLAGS
@@ -916,12 +936,14 @@ def check_v3_args(args_dict: dict) -> None:
         args_dict["v3_migrate"] = os.environ.get("MSW_V3_MIGRATE", "")
     if not args_dict.get("v3_migrate"):
         raise V3ArgsError(
-            "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
+            "--v3-migrate is required with --v3 or --v3-file (the config repo's "
+            "migrate/v3)"
         )
 
 
 def evaluate_args_v3(args_dict: dict) -> dict:
-    """``evaluate_args`` for a schema 3 config (``msw run --v3 ROOT``).
+    """``evaluate_args`` for a schema 3 config (``msw run --v3 ROOT``, or the run's
+    files alone: ``msw run --v3-file F ...``).
 
     Resolves and binds the run (``logic/run_v3.py``), then fills the same keys
     ``evaluate_args`` fills, from the bound run instead of the v2 files; the v2 code
@@ -932,7 +954,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
 
     check_v3_args(args_dict)
     config = V3Config(
-        args_dict["config_v3"],
+        args_dict["config_v3"] or None,
         args_dict["v3_migrate"],
         extra_files=args_dict.get("v3_files") or [],
     )
@@ -957,8 +979,12 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         simulate=bool(args_dict.get("simulate")),
         task_settings=args_dict.get("task_settings_overrides") or [],
         host_set=args_dict.get("host_set") or [],
+        state_to=args_dict.get("state_to") or None,
     )
+    from murineshiftwork.logic.run_v3 import print_run_summary
     from murineshiftwork.logic.state_v3 import StateRecorder
+
+    print_run_summary(prepared)
 
     # the task may read its state before the session exists: route it from here
     StateRecorder(prepared).activate()
@@ -970,7 +996,11 @@ def evaluate_args_v3(args_dict: dict) -> dict:
             logging.warning("bind: %s", warning)  # stale valves: v2 warns below
     pkg = config.bridge.packages[args_dict["task"]]
 
-    args_dict["config_dir"] = str(config.root)
+    # v2 code reads files relative to the config dir: the tree, else the first -f
+    # file's directory
+    args_dict["config_dir"] = str(
+        config.root or Path(args_dict["v3_files"][0]).resolve().parent
+    )
     # -o wins, as on v2; then the host file; then the v2 chain, named in a warning
     prepared.data_dir, prepared.data_from = data_dir(
         prepared.bound, args_dict.get("out_path") or ""

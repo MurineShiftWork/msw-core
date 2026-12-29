@@ -38,15 +38,16 @@ def test_the_outcome_of_a_video_run(monkeypatch, recorded, lost, stopped, code, 
         "policy": "continue",
         "recorded": recorded,
         "lost": lost,
-        "degraded": [],
+        "gaps": [],
     }
 
 
-def test_a_camera_with_gaps_is_degraded_not_lost(monkeypatch):
+def test_a_camera_with_gaps_is_named_apart_not_lost(monkeypatch):
     _cams(monkeypatch, ["g/a", "g/b"], [], degraded=["g/b"])
     out = ro.run_outcome(CTX, ["group"], stopped=False)
     assert (out["exit_code"], out["result"]) == (0, "ok")
-    assert (out["cameras"]["lost"], out["cameras"]["degraded"]) == ([], ["g/b"])
+    assert (out["cameras"]["lost"], out["cameras"]["gaps"]) == ([], ["g/b"])
+    assert "degraded" not in out["cameras"]
 
 
 def test_a_run_without_video_or_simulated_is_ok(monkeypatch):
