@@ -342,6 +342,7 @@ def test_ts_becomes_the_requests_run_level() -> None:
     from murineshiftwork.logic.migrate.aliases import AliasTable
 
     bridge.table = AliasTable(_TABLE)
+    bridge.document = SimpleNamespace(subjects={})
     combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
     request = bridge.request(combo, overrides=_overrides("t", "n_max_trials=5"))
     assert request.overrides == {"tasks": {"t": {"n_max_trials": 5}}}
@@ -353,6 +354,7 @@ def _bridge() -> Any:
 
     bridge = Equivalence.__new__(Equivalence)
     bridge.table = AliasTable(_TABLE)
+    bridge.document = SimpleNamespace(subjects={})
     return bridge
 
 

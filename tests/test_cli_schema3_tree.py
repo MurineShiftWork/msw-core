@@ -15,7 +15,7 @@ from murineshiftwork.logic.config.io import is_schema3_tree
 NOT_YET = "not available for schema 3 yet"
 V2 = "v2 config tree: run msw config migrate"
 
-SUBJECT_V3 = "schema_version: 3\nsubjects:\n  s001_m0001: {}\n"
+SUBJECT_V3 = "schema_version: 3\nsubjects:\n  s001: {identity: {animal_id: m0001}}\n"
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
@@ -35,7 +35,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "setups" / "setup-x.yaml").write_text(
         "schema_version: 3\nsetups:\n  setup-x: {machine: rig-a}\n", encoding="utf-8"
     )
-    (root / "subjects" / "s001_m0001.yaml").write_text(SUBJECT_V3, encoding="utf-8")
+    (root / "subjects" / "s001.yaml").write_text(SUBJECT_V3, encoding="utf-8")
     # no v2 machine config or env default reaches the tests
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("MSW_CONFIG_DIR", raising=False)
@@ -69,7 +69,7 @@ def v2_tree(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     "argv",
     [
-        ["run", "-t", "task-a", "-s", "s001_m0001", "--setup", "setup-x"],
+        ["run", "-t", "task-a", "-s", "s001", "--setup", "setup-x"],
         ["cameras", "check", "setup-x"],
         ["cameras", "reset", "--setup", "setup-x"],
         ["action", "bpod", "valve_pulse", "--setup", "setup-x"],
@@ -116,7 +116,7 @@ def test_the_host_files_config_dir_is_checked(
     )
     monkeypatch.setenv("MSW_MACHINE_CONFIG", str(host))
     message = _refused(
-        ["run", "-t", "task-a", "-s", "s001_m0001", "--setup", "setup-x"], caplog
+        ["run", "-t", "task-a", "-s", "s001", "--setup", "setup-x"], caplog
     )
     assert message.endswith(f"{V2} ({v2_tree})")
 

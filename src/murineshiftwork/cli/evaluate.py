@@ -929,7 +929,12 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     """
     from murineshiftwork.logic.config.models import SubjectConfig
     from murineshiftwork.logic.config_source import config_source
-    from murineshiftwork.logic.run_v3 import V3Config, data_dir
+    from murineshiftwork.logic.run_v3 import (
+        V3Config,
+        data_dir,
+        subject_ids,
+        subject_of_run,
+    )
 
     check_v3_args(args_dict)
     source = config_source(
@@ -942,6 +947,12 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     args_dict = _evaluate_log_level(args_dict=args_dict)
     args_dict = _evaluate_task(args_dict=args_dict)
     args_dict = _evaluate_metadata(args_dict=args_dict)
+    # -s is the subject's key, its folder name or an alias; the run resolves the
+    # key, and the session, its files and logs use the folder name
+    subject = subject_of_run(config, args_dict["subject"])
+    args_dict["subject_key"] = subject.key
+    args_dict["subject"] = subject.folder
+    args_dict["subject_ids"] = subject_ids(config, subject.key)
     setup_logging(
         level=args_dict["log_level"],
         log_file=args_dict["log_file"],
@@ -951,7 +962,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     )
     prepared = config.prepare(
         args_dict["setup"],
-        args_dict["subject"],
+        args_dict["subject_key"],
         args_dict["task"],
         args_dict.get("task_mode") or None,
         simulate=bool(args_dict.get("simulate")),

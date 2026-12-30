@@ -33,6 +33,15 @@ line (`<file>: schema 3.<N> needs a newer msw (this one reads up to 3.<M>); upgr
 msw`). Files of a tree may declare different minors: the run records the highest in
 `run.json` (`config_schema_minor`) and the session file, outside the payload hash.
 
+**Subject.** `-s` names the subject by its key in the config
+(`subjects.<subject_id>`), by its folder name, or by one of its `identity.aliases`;
+each selects one subject, and an unknown name is refused with the nearest one. The
+folder name is built from the key and the identity fields the namespace in use
+declares (`seq001` with `animal_id: m0001`, `tag_id: '001'` builds `seq001_m0001_001`);
+it is never stored. The session is written under the folder name, tasks receive it as
+`subject`, and the session YAML records the key and fields as `process.subject_ids`.
+State is recorded under the key (`state/<subject_id>.yaml`).
+
 **Host.** Paths, service endpoints and secrets come from the host file
 (`MSW_MACHINE_CONFIG`, else `~/.msw-machine.yaml`); `--host-set KEY=VALUE` sets one
 for this run. `--host TYPE` attaches to a host acquisition (Open Ephys) at the host
@@ -257,6 +266,18 @@ the same payload hash as the run from the tree (`source.kind: bundle`), and retu
 its state updates instead of writing them. It is refused with `-cd` or other `-f`
 files. The mode and `-ts` stay arguments of the run.
 
+```sh
+msw config check-subjects [--v2 DIR] [--golden DIR] [--data DIR] [-cd DIR] [-f FILE ...]
+```
+
+`check-subjects` checks that every subject builds the folder name it had: for each
+source given (a v2 tree's subject files, a v2 resolved-settings baseline, the folders
+of a data directory, listed and not read), each name must be the folder name a
+subject of the config builds. A name the namespace splits into a key of the config,
+or whose subject `id` migrate kept, that the subject does not build is a mismatch
+(exit `1`); any other name (archived subjects, test folders) is counted as not in the
+tree.
+
 `msw config upgrade`, `msw config migrate-subjects` and `msw configs` worked on the v2
 layout only and are retired: each prints one line pointing to `msw config migrate`.
 
@@ -285,20 +306,23 @@ in `msw run`.
 
 ```sh
 msw setup list [--filter <text>] | show <setup> | new <setup> --machine <m> [--use ROLE=NAME ...]
-msw subject list [--filter <text>] | show -s <subject> | new -s <subject> [--project P]
+msw subject list [--filter <text>] | show -s <subject>
+msw subject new -s <subject_id | folder name> [--field NAME=VALUE ...] [--project P]
 msw subject set-state -s <subject> -t <task> KEY=VALUE ...
         (each: [-cd DIR] [-f FILE ...])
 ```
 
 `list` and `show` read the config as `msw run` does and name the file and line that
-defines each setup or subject; `subject show` also prints its state, the `state/`
-file it comes from and its revision.
+defines each setup or subject, and a subject's folder name; `subject show` also prints
+its state, the `state/` file it comes from and its revision. `-s` takes the key, the
+folder name or an alias, as in `msw run`.
 
 The writers change the config tree only, never the host file or an `-f` file:
 `setup new` and `subject new` write one new file (`setups/<name>.yaml`,
-`subjects/<name>.yaml`) after loading the tree with it (and, for a setup, resolving
-its check run), so a file that would not load is not written. A new subject gets
-`identity.subject_id` from its key. `subject set-state` changes a subject's state the
+`subjects/<subject_id>.yaml`) after loading the tree with it (and, for a setup,
+resolving its check run), so a file that would not load is not written. A new subject
+takes its identity fields from `--field NAME=VALUE`, or from a folder name given as
+`-s`, which the namespace rule splits into the key and the fields. `subject set-state` changes a subject's state the
 way a run with `--state-to tree` does: updates based on the subject's state revision,
 applied under `state/.lock` to the `state/` file holding the subject; KEY is a dotted
 path in the task's state (`curriculum.levels.default.level=4`), and a block that holds
@@ -314,6 +338,11 @@ substance, so migrate labels it with its port's reward substance and marks it
 `provenance: {source: migrated}`; `--update` relabels such a calibration when the map's
 port line names another substance. A calibration a run measured (`source: procedure`)
 or one entered by hand (`manual`) keeps its substance.
+Migrate keys each subject by its subject id: the namespace rule splits the v2 name
+(the folder name) into the key and the identity fields and must build the name back,
+otherwise the subject is refused; the subject's `id` stays the one derived from the v2
+name. `--update` moves state a tree holds under a v2 name to
+`state/<subject_id>.yaml`, content unchanged.
 
 ## Rig sign-off commands
 

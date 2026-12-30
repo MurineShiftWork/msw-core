@@ -483,7 +483,7 @@ def load_subject_config(
     from murineshiftwork.logic.state_v3 import active_recorder
 
     recorder = active_recorder()
-    if recorder is not None and recorder.subject == subject_name:
+    if recorder is not None and subject_name in recorder.subject_names:
         # a schema 3 run: the subject's state as the run resolved it, plus its saves
         return SubjectConfig(
             name=subject_name,

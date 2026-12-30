@@ -18,6 +18,7 @@ from murineshiftwork.cli.config_migrate import (
     run_config_equivalence,
     run_config_migrate,
 )
+from murineshiftwork.cli.config_subjects import run_config_check_subjects
 from murineshiftwork.cli.config_v3 import (
     run_config_bundle,
     run_config_show,
@@ -58,7 +59,9 @@ def _add_session_args(parser):
         "--subject",
         type=str,
         default="_test_subject",
-        help="Subject name, as defined in the config (subjects.<name>)",
+        help="Subject: its key in the config (subjects.<subject_id>), its folder "
+        "name (built from the key and the identity fields by the namespace) or one "
+        "of its identity.aliases. The session is written under the folder name",
     )
     g.add_argument(
         "-t",
@@ -473,17 +476,22 @@ def make_subparser_subject(sub_parsers):
         description=dedent(
             """\
             list and show read the config the way msw run does (-cd or the host
-            file's paths.config, then -f files). new writes subjects/NAME.yaml in
-            the config tree, after checking the tree loads with it. set-state
-            changes the subject's state the way a run with --state-to tree does:
-            updates based on the subject's state revision, applied under
-            state/.lock to the state/ file holding the subject. Neither writes -f
-            files or the host file.
+            file's paths.config, then -f files). A subject is keyed by its subject
+            id; its folder name is built from the key and the identity fields the
+            namespace in use declares. -s takes the key, the folder name or an
+            alias. new writes subjects/SUBJECT_ID.yaml in the config tree, after
+            checking the tree loads with it; given a folder name it splits it into
+            the key and the fields with the namespace rule. set-state changes the
+            subject's state the way a run with --state-to tree does: updates
+            based on the subject's state revision, applied under state/.lock to
+            the state/ file holding the subject (state/SUBJECT_ID.yaml). Neither
+            writes -f files or the host file.
 
             Examples:
               msw subject list --filter s001
+              msw subject new -s s001 --field animal_id=m0001 --field tag_id=001
               msw subject new -s s001_m0001_001 --project proj-a
-              msw subject set-state -s s001_m0001_001 -t sequence \\
+              msw subject set-state -s s001 -t sequence \\
                   curriculum.levels.default.level=4
             """
         ),
@@ -501,9 +509,24 @@ def make_subparser_subject(sub_parsers):
         metavar="KEY=VALUE",
         help="set-state: a dotted path in the task's state and its value (YAML)",
     )
-    p.add_argument("-s", "--subject", type=str, default="", help="Subject name")
+    p.add_argument(
+        "-s",
+        "--subject",
+        type=str,
+        default="",
+        help="Subject: its key (subject id), folder name or an alias; new: the "
+        "subject id or a folder name",
+    )
     p.add_argument(
         "-t", "--task", type=str, default="", help="set-state: the task whose state"
+    )
+    p.add_argument(
+        "--field",
+        action="append",
+        default=[],
+        dest="fields",
+        metavar="NAME=VALUE",
+        help="new: an identity field the namespace declares (repeatable)",
     )
     p.add_argument("--project", type=str, default="", help="new: project")
     p.add_argument("--experiment", type=str, default="", help="new: experiment")
@@ -825,6 +848,9 @@ def make_subparser_config(sub_parsers):
               msw config equivalence <v3 dir> <baseline> --map M --aliases A
                                                Compare a migrated tree with a v2
                                                baseline
+              msw config check-subjects [--v2 DIR] [--golden DIR] [--data DIR]
+                                               Every subject builds the folder
+                                               name it had
 
             Examples:
               msw config validate -t sequence --setup setup-a
@@ -904,7 +930,7 @@ def make_subparser_config(sub_parsers):
         "--subject",
         type=str,
         default="_test_subject",
-        help="Subject name (a task run)",
+        help="Subject of a task run: its key, folder name or an alias",
     )
     psh.add_argument("-t", "--task", type=str, default="", help="Task or procedure")
     _add_task_mode_args(psh)
@@ -960,7 +986,11 @@ def make_subparser_config(sub_parsers):
     _add_config_args(pb, state=False, host_set=False)
     pb.add_argument("--setup", type=str, default="", help="Setup name")
     pb.add_argument(
-        "-s", "--subject", type=str, default="_test_subject", help="Subject name"
+        "-s",
+        "--subject",
+        type=str,
+        default="_test_subject",
+        help="Subject: its key, folder name or an alias; the bundle names the key",
     )
     pb.add_argument("-t", "--task", type=str, default="", help="Task or procedure")
     pb.add_argument(
@@ -1148,6 +1178,45 @@ def make_subparser_config(sub_parsers):
     _resolve_args(pdiff)
     pdiff.add_argument("--json", default="", dest="as_json", help="Write the runs here")
     pdiff.set_defaults(func=run_config_diff)
+
+    pcs = sub.add_parser(
+        "check-subjects",
+        help="Check that every subject builds the folder name it had",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            A subject is keyed by its subject id; its folder name is built from
+            the key and the identity fields by the namespace in use. For each
+            source given, every subject name in it (a folder name) must be built
+            by a subject of the config. A name the namespace splits into a key of
+            the config, or whose subject id migrate kept, but that the subject
+            does not build, is a mismatch; other names (archived, test folders)
+            are counted as not in the tree. --data only lists the folders.
+
+            Exit codes: 0 no mismatch, 1 a mismatch, 2 usage.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    _add_config_args(pcs, state=False, host_set=False)
+    pcs.add_argument(
+        "--v2", default="", dest="v2_dir", metavar="DIR", help="A v2 config tree"
+    )
+    pcs.add_argument(
+        "--golden",
+        default="",
+        dest="golden_dir",
+        metavar="DIR",
+        help="An extracted v2 resolved-settings baseline",
+    )
+    pcs.add_argument(
+        "--data",
+        default="",
+        dest="data_dir",
+        metavar="DIR",
+        help="A data directory (its subject folders are listed, nothing is read)",
+    )
+    pcs.set_defaults(func=run_config_check_subjects)
 
     pedits = sub.add_parser(
         "edits",

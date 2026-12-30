@@ -1094,6 +1094,39 @@ def summary_lines(prepared: PreparedRun) -> list[str]:
     return lines
 
 
+def subject_of_run(config: V3Config, name: str) -> Any:
+    """The subject ``msw run -s`` names: its key, its folder name or an alias
+    (``config.SubjectMatch``); prints which subject a folder name or alias is.
+
+    Raises:
+        UnknownNameError: no subject answers to ``name`` (names the nearest).
+    """
+    from murineshiftwork.config import find_subject
+
+    match = find_subject(config.bridge.document.subjects, name)
+    if match.kind != "key":
+        print(f"{name} is subject {match.key} ({match.kind}); folder {match.folder}")
+    return match
+
+
+def subject_ids(config: V3Config, key: str) -> dict[str, str]:
+    """The subject's ids as the namespace in use names them: the key under the
+    namespace's key field, and each identity field its folder name is built from.
+    Empty for a test subject."""
+    from murineshiftwork.namespace.paths import subject_dir_rule
+
+    if key.startswith("_"):
+        return {}
+    rule = subject_dir_rule()
+    identity = config.bridge.document.subjects[key].identity
+    ids = {rule.key or "subject_id": key}
+    for name in rule.fields:
+        value = getattr(identity, name, None)
+        if value is not None:
+            ids[name] = str(value)
+    return ids
+
+
 def print_run_summary(prepared: PreparedRun) -> None:
     """Log the start summary (INFO, so the console and the log both have it), then
     print a table of the essential overrides, each with the value in force, where

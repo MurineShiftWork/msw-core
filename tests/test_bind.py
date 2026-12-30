@@ -108,8 +108,8 @@ def _tree(root: Path, machine: dict | None = None, setup: dict | None = None) ->
                 }
             }
         },
-        "subjects/s001_m0001.yaml": {
-            "subjects": {"s001_m0001": {"identity": {"subject_id": "s001"}}}
+        "subjects/s001.yaml": {
+            "subjects": {"s001": {"identity": {"animal_id": "m0001"}}}
         },
     }
     for name, data in files.items():
@@ -126,7 +126,7 @@ def _run(root: Path, claims: Any = CLAIMS) -> Any:
     document = load_config(root, claims=claims).document
     return resolve(
         document,
-        RunRequest.session("s", "s001_m0001", "t"),
+        RunRequest.session("s", "s001", "t"),
         package_defaults={},
         known_tasks=["t"],
         claims=claims,
@@ -522,7 +522,7 @@ def camera_run(tmp_path: Path) -> Any:
     document = load_config(root, claims=CAMERA_CLAIMS).document
     return resolve(
         document,
-        RunRequest.session("s", "s001_m0001", "t"),
+        RunRequest.session("s", "s001", "t"),
         package_defaults={},
         known_tasks=["t"],
         claims=CAMERA_CLAIMS,

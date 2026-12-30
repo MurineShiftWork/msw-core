@@ -960,6 +960,13 @@ class TaskProcess:
                 "session_uuid": self.session_uuid,
                 "task": self.task_name,
                 "subject": self.subject,
+                # schema 3: the subject's key and the fields its folder name is
+                # built from, named as the namespace in use names them
+                **(
+                    {"subject_ids": dict(self.input_kwargs["subject_ids"])}
+                    if self.input_kwargs.get("subject_ids")
+                    else {}
+                ),
                 "setup": _ctx_field(self.input_kwargs, "setup_name", "setup"),
                 "serial_port": self.serial_port,
                 "out_path": self.out_path,

@@ -20,6 +20,7 @@ from murineshiftwork.logic.migrate import tree  # noqa: E402
 from murineshiftwork.logic.migrate.aliases import AliasTable  # noqa: E402
 
 SUBJECT = "s001_m0001"
+KEY = "s001"
 
 ALIASES = {
     "common": {
@@ -200,15 +201,17 @@ def test_migrate_writes_fragments_the_loader_reads(v2: Path, tmp_path: Path) -> 
     assert overlays["task-a"]["settings"]["window"] == 3
     assert "setup-x" not in doc.setups
 
-    subject = doc.subjects[SUBJECT]
-    assert raw["subjects"][SUBJECT]["tasks"] == {
+    subject = doc.subjects[KEY]
+    assert raw["subjects"][KEY]["tasks"] == {
         "task-a": {"settings": {"reward": {"amount": 2.5, "unit": "ul"}}}
     }
     assert subject.identity.registered is None
-    assert subject.identity.subject_id == SUBJECT.split("_")[0]
+    # the v2 name is the folder name: the key is the subject id, the rest fields
+    assert subject.identity.fields()["animal_id"] == "m0001"
+    assert subject.id == tree.entity_id("subject", SUBJECT)  # id unchanged
     assert subject.state.tasks == {"task-a": {"level": 3}}
     # where runs write it afterwards, read after subjects/
-    assert (out / "state" / f"{SUBJECT}.yaml").is_file()
+    assert (out / "state" / f"{KEY}.yaml").is_file()
     assert not list((out / "subjects").glob("*.state.yaml"))
 
     valve = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
@@ -701,7 +704,7 @@ def test_a_resolve_names_each_values_file(v2: Path, tmp_path: Path) -> None:
     assert (run.source.revision, run.source.dirty) == ("abc", True)
     origins = {p.file for p in run.provenance.values()}
     assert "setups/setup-a.yaml" in origins
-    assert "subjects/" + SUBJECT + ".yaml" in origins
+    assert "subjects/" + KEY + ".yaml" in origins
 
 
 def test_run_files_alone_resolve_like_the_tree(v2: Path, tmp_path: Path) -> None:
@@ -1018,8 +1021,8 @@ def test_update_keeps_the_newer_state_of_tree_and_v2(
 ) -> None:
     out = tmp_path / "v3"
     _cli(v2, tmp_path, "--write", str(out))
-    state = out / "state" / f"{SUBJECT}.yaml"
-    _set_state(state, SUBJECT, 7, "2026-03-01T10:00:00")  # a rig's run
+    state = out / "state" / f"{KEY}.yaml"
+    _set_state(state, KEY, 7, "2026-03-01T10:00:00")  # a rig's run
     cal_file = out / "state" / "machines.rig-a.yaml"
     cal = _body(cal_file)
     valve = cal["machines"]["rig-a"]["boxes"]["box-a"]["valves"][1]["calibration"]
@@ -1035,7 +1038,7 @@ def test_update_keeps_the_newer_state_of_tree_and_v2(
     assert "task-a: tree kept" in printed
     assert "calibration rig-a/box-a valve 1: tree kept" in printed
     doc = load_layered(out).document
-    assert doc.subjects[SUBJECT].state.tasks["task-a"]["level"] == 7
+    assert doc.subjects[KEY].state.tasks["task-a"]["level"] == 7
     kept = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
     assert kept is not None and kept.measured_at.month == 2
 
@@ -1044,7 +1047,7 @@ def test_update_keeps_the_newer_state_of_tree_and_v2(
     _write(v2 / "subjects" / f"{SUBJECT}.yaml", subject)
     _cli(v2, tmp_path, "--update", str(out))
     assert "task-a: v2 newer" in capsys.readouterr().out
-    assert load_layered(out).document.subjects[SUBJECT].state.tasks["task-a"] == {
+    assert load_layered(out).document.subjects[KEY].state.tasks["task-a"] == {
         "level": 9,
         "updated": "2026-04-01T10:00:00",
     }
@@ -1282,3 +1285,42 @@ def test_a_level_0_without_the_tasks_block_is_a_problem(tmp_path: Path) -> None:
     directory = _package(root, "task-a", None, "schema_version: 3\ntasks: {}\n")
     pkg = eq.load_package("task-a", directory, table, None)
     assert pkg.problems == ["package task-a: task.v3.yaml: no tasks.task-a"]
+
+
+@pytest.mark.parametrize("name", ["s002-m0002", "s002_m0002_a_b", "s002_0002"])
+def test_a_subject_name_that_does_not_split_is_refused(v2: Path, name: str) -> None:
+    path = v2 / "subjects" / f"{name}.yaml"
+    path.write_text(yaml.safe_dump({"name": name}), encoding="utf-8")
+    plan = _plan(v2)
+    (line,) = [r for r in plan.refusals if name in r]
+    assert line.startswith(f"subjects/{name}.yaml: ")
+    assert "does not split by the subject_dir rule of namespace" in line
+
+
+def test_two_names_of_one_subject_id_are_refused(v2: Path) -> None:
+    _write(v2 / "subjects" / "s001_m0009.yaml", {"name": "s001_m0009"})
+    plan = _plan(v2)
+    assert any("subject id 's001' is also" in r for r in plan.refusals)
+
+
+def test_update_moves_state_kept_under_the_v2_name(
+    v2: Path, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    # a tree migrated when subjects were keyed by their v2 name
+    old = out / "state" / f"{SUBJECT}.yaml"
+    data = _body(out / "state" / f"{KEY}.yaml")
+    data["subjects"] = {SUBJECT: data["subjects"][KEY]}
+    data["subjects"][SUBJECT]["state"]["tasks"]["task-a"] = {"level": 8}
+    (out / "state" / f"{KEY}.yaml").unlink()
+    old.write_text("# Written by msw\n" + yaml.safe_dump(data), encoding="utf-8")
+    capsys.readouterr()
+    _cli(v2, tmp_path, "--update", str(out))
+    printed = capsys.readouterr().out
+    assert (
+        f"subject {KEY}: state of {SUBJECT} from state/{SUBJECT}.yaml moved" in printed
+    )
+    assert not old.exists()
+    doc = load_layered(out).document
+    assert doc.subjects[KEY].state.tasks["task-a"]["level"] == 8

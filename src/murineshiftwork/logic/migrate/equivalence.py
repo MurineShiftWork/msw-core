@@ -8,7 +8,9 @@ resolved (``run``) and valve open times sampled per calibrated valve.
 For each record, read one at a time:
 
 1. Skip it when its setup or subject is excluded by the map, or the subject is not in
-   the migrated tree (retired subjects), and count why.
+   the migrated tree (retired subjects), and count why. A baseline names a subject by
+   its v2 name, the folder name; it joins the tree's subject whose built folder name
+   it is.
 2. Resolve the same combination of the migrated tree with the layered resolve
    (``resolve_layered``). The task package's level 0 (:func:`load_package`) is passed
    as the package defaults; its modes are the package modes, below the config's mode
@@ -466,6 +468,7 @@ class Equivalence:
             {p for t in self.table.tasks() if (p := self.table.procedure(t))}
         )
         self._reach_cache: dict[str, tuple[str, ...]] = {}
+        self._subject_names: dict[str, tuple[str, str]] | None = None
         self._unreached_paths: dict[str, set] = defaultdict(set)
         self.load_reference = (
             load_reference
@@ -486,13 +489,24 @@ class Equivalence:
             return "excluded setup"
         if combo["subject"] in self.excluded_subjects:
             return "excluded subject"
-        if combo["subject"] not in self.document.subjects:
+        if self.subject_key(combo["subject"]) is None:
             return "subject not in the schema 3 tree"
         if combo["setup"] not in self.document.setups:
             return "setup not in the schema 3 tree"
         if combo["task"] not in self.packages:
             return "task not in the alias table"
         return None
+
+    def subject_key(self, name: str) -> str | None:
+        """The key of the subject ``name`` selects (its key, its folder name, a v2
+        baseline's subject, or an alias), or None."""
+        names = getattr(self, "_subject_names", None)
+        if names is None:
+            from murineshiftwork.config import subject_names
+
+            names = self._subject_names = subject_names(self.document.subjects)
+        found = names.get(name)
+        return found[0] if found else None
 
     def request(
         self,
@@ -518,9 +532,8 @@ class Equivalence:
         proc = self.table.procedure(task)
         if proc:
             return RunRequest.procedure_run(combo["setup"], proc, preset=mode, **kw)
-        return RunRequest.session(
-            combo["setup"], combo["subject"], task, mode=mode, **kw
-        )
+        subject = self.subject_key(combo["subject"]) or combo["subject"]
+        return RunRequest.session(combo["setup"], subject, task, mode=mode, **kw)
 
     def resolve_combo(
         self, combo: Mapping, run_id: str | None = None, request: Any = None

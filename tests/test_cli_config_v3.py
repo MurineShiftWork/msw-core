@@ -34,11 +34,11 @@ setups:
     settings:
       barcode: {bit_duration_s: 0.05}
 """,
-    "subjects/s001_m0001.yaml": """\
+    "subjects/s001.yaml": """\
 schema_version: 3
 subjects:
-  s001_m0001:
-    identity: {subject_id: s001}
+  s001:
+    identity: {animal_id: m0001}
 tasks:
   task-a:
     settings:
@@ -96,13 +96,13 @@ def test_every_broken_file_is_reported_with_its_line(tree: Path, capsys) -> None
     (tree / "setups" / "setup-b.yaml").write_text(
         "schema_version: 3\nsetups:\n  setup-b: [\n", encoding="utf-8"
     )
-    (tree / "subjects" / "s002_m0002.yaml").write_text(
+    (tree / "subjects" / "s002.yaml").write_text(
         "schema_version: 2\nsubjects: {}\n", encoding="utf-8"
     )
     assert _exit(["config", "validate", "-cd", str(tree)]) == 1
     out = capsys.readouterr().out
     assert "error: setups/setup-b.yaml:4: while parsing a flow node expected" in out
-    assert "subjects/s002_m0002.yaml: schema_version is 2" in out
+    assert "subjects/s002.yaml: schema_version is 2" in out
     assert out.strip().endswith("2 problem(s)")
 
 
@@ -134,13 +134,13 @@ def test_document_problems_name_the_file(tree: Path) -> None:
 
 
 def test_a_run_setting_the_task_would_not_see_is_a_problem(tree: Path) -> None:
-    path = tree / "subjects" / "s001_m0001.yaml"
+    path = tree / "subjects" / "s001.yaml"
     path.write_text(path.read_text() + "      rewrad: 4\n", encoding="utf-8")
     assert validate(str(tree)).problems == []  # only a run of the task sees it
     found = validate(str(tree), task="task-a")
     (problem,) = found.problems
-    assert problem.startswith("setup-a/s001_m0001/task-a: ")
-    assert "settings.tasks.task-a.rewrad (subjects/s001_m0001.yaml:9)" in problem
+    assert problem.startswith("setup-a/s001/task-a: ")
+    assert "settings.tasks.task-a.rewrad (subjects/s001.yaml:9)" in problem
 
 
 def test_names_given_must_exist(tree: Path) -> None:
@@ -163,7 +163,7 @@ def test_show_names_the_level_file_and_line_of_each_value(tree: Path, capsys) ->
     run_cli(
         [
             "config", "show", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a",
-            "-s", "s001_m0001", "--mode", "probe", "-ts", "barcode.bit_duration_s=0.04",
+            "-s", "s001", "--mode", "probe", "-ts", "barcode.bit_duration_s=0.04",
             "--json",
         ]
     )  # fmt: skip
@@ -172,7 +172,7 @@ def test_show_names_the_level_file_and_line_of_each_value(tree: Path, capsys) ->
     values = {v["key"]: v for v in shown["values"]}
     reward = values["settings.tasks.task-a.reward"]
     assert (reward["value"], reward["level"]) == (3, "subject")
-    assert (reward["file"], reward["line"]) == ("subjects/s001_m0001.yaml", 8)
+    assert (reward["file"], reward["line"]) == ("subjects/s001.yaml", 8)
     window = values["settings.tasks.task-a.window"]
     assert (window["value"], window["level"]) == (5, "mode")
     barcode = values["settings.barcode.bit_duration_s"]
@@ -197,7 +197,7 @@ def test_where_lists_every_level_writing_a_key(tree: Path) -> None:
         ("tasks/task-a.yaml:9", "mode probe"),
     }
     levels = [level for _, level, _, _ in where("reward", str(tree))]
-    assert levels == ["task", "subject s001_m0001"]  # in load order
+    assert levels == ["task", "subject s001"]  # in load order
 
 
 def test_where_says_when_a_later_file_replaced_a_value(
@@ -263,7 +263,7 @@ def _bundle(tree: Path, tmp_path: Path) -> Path:
     out = tmp_path / "run.bundle.yaml"
     run_cli(
         ["config", "bundle", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a",
-         "-s", "s001_m0001", "-o", str(out)]
+         "-s", "s001", "-o", str(out)]
     )  # fmt: skip
     return out
 
@@ -278,7 +278,7 @@ def test_a_bundle_resolves_as_the_tree_does(tree: Path, tmp_path: Path, capsys) 
     )
     combo = {
         "setup": "setup-a",
-        "subject": "s001_m0001",
+        "subject": "s001",
         "task": "task-a",
         "mode": None,
     }
@@ -330,7 +330,7 @@ def test_a_bundle_keeps_windows_line_ends(tree: Path, tmp_path: Path) -> None:
     out = _bundle(tree, tmp_path)
     combo = {
         "setup": "setup-a",
-        "subject": "s001_m0001",
+        "subject": "s001",
         "task": "task-a",
         "mode": None,
     }

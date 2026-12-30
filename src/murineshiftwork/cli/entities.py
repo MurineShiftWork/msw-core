@@ -201,21 +201,47 @@ def run_setup(
 
 
 def _subject_new(
-    config: Any, name: str, project: str, experiment: str, comment: str
-) -> Path:
-    from murineshiftwork.config.ids import check_subject_key, new_entity_id
+    config: Any,
+    name: str,
+    fields: Sequence[str],
+    project: str,
+    experiment: str,
+    comment: str,
+) -> tuple[Path, str]:
+    """Write ``subjects/<subject_id>.yaml``; return its path and folder name.
 
-    if name in config.bridge.document.subjects:
-        raise EntityCommandError(
-            f"subject {name!r} is defined in {_defined_at(config, 'subjects', name)}"
-        )
+    ``name`` is the subject id, or a folder name the namespace in use splits into
+    the subject id and its fields. ``fields`` are ``NAME=VALUE`` identity fields the
+    namespace declares; the tree load checks them.
+    """
+    from murineshiftwork.config import subject_dir_of
+    from murineshiftwork.config.ids import check_subject_key, new_entity_id
+    from murineshiftwork.namespace.paths import split_subject_dir
+
+    given: dict[str, str] = {}
+    for item in fields:
+        field, sep, value = item.partition("=")
+        if not sep or not field.strip() or not value.strip():
+            raise EntityCommandError(f"--field {item}: NAME=VALUE expected")
+        given[field.strip()] = value.strip()
+    key, split = name, {}
     try:
         check_subject_key(name)
     except ValueError as exc:
-        raise EntityCommandError(str(exc)) from exc
-    identity: dict[str, Any] = {}
-    if not name.startswith("_"):
-        identity["subject_id"] = name.split("_", 1)[0]
+        try:
+            key, split = split_subject_dir(name)
+        except ValueError:
+            raise EntityCommandError(str(exc)) from None
+    for field, value in split.items():
+        if given.get(field, value) != value:
+            raise EntityCommandError(
+                f"{field} is {value} in {name}; --field {field}={given[field]} differs"
+            )
+    if key in config.bridge.document.subjects:
+        raise EntityCommandError(
+            f"subject {key!r} is defined in {_defined_at(config, 'subjects', key)}"
+        )
+    identity: dict[str, Any] = {**split, **given}
     identity.update(
         registered=datetime.now().isoformat(timespec="seconds"),
         project=project,
@@ -223,9 +249,27 @@ def _subject_new(
         comment=comment,
     )
     entry = {"id": new_entity_id("subject"), "identity": identity}
-    return _write_new(
-        config, f"subjects/{name}.yaml", "subject", {"subjects": {name: entry}}
+    path = _write_new(
+        config, f"subjects/{key}.yaml", "subject", {"subjects": {key: entry}}
     )
+    from murineshiftwork.config import Identity
+
+    return path, subject_dir_of(key, Identity.model_validate(identity))
+
+
+def find_subject(config: Any, name: str) -> str:
+    """The key of the subject ``name`` selects: its key, its folder name or an
+    alias; says so when the name is not the key.
+
+    Raises:
+        UnknownNameError: no subject answers to ``name`` (names the nearest).
+    """
+    from murineshiftwork.config import find_subject as find
+
+    match = find(config.bridge.document.subjects, name)
+    if match.kind != "key":
+        print(f"{name} is subject {match.key} ({match.kind})", file=sys.stderr)
+    return match.key
 
 
 def _state_value(text: str) -> Any:
@@ -325,9 +369,9 @@ def _set_state(config: Any, subject: str, task: str, items: Sequence[str]) -> An
 
 
 _SUBJECT_REFUSED = {
-    "add": "it is msw subject new -s NAME",
-    "rename": "a subject's name is its namespace key, which names its data; register "
-    "the new key with msw subject new",
+    "add": "it is msw subject new -s SUBJECT_ID [--field NAME=VALUE ...]",
+    "rename": "a subject's key is its subject id, which with its fields names its "
+    "data; register the new subject with msw subject new",
     "remove": "remove the subject's file from the tree (its state in state/ too); "
     "past runs keep their records",
 }
@@ -338,6 +382,7 @@ def run_subject(
     subject: str = "",
     task: str = "",
     values: Sequence[str] = (),
+    fields: Sequence[str] = (),
     project: str = "",
     experiment: str = "",
     comment: str = "",
@@ -355,11 +400,14 @@ def run_subject(
         raise EntityCommandError(f"give the subject: msw subject {subcommand} -s NAME")
     if subcommand == "new":
         config = _tree("subject", config_dir, files)
-        path = _subject_new(config, subject, project, experiment, comment)
-        print(f"wrote {path}")
+        path, folder = _subject_new(
+            config, subject, fields, project, experiment, comment
+        )
+        print(f"wrote {path} (folder {folder})")
         return
     if subcommand == "set-state":
         config = _tree("subject", config_dir, files)
+        subject = find_subject(config, subject)
         updates, result = _set_state(config, subject, task, values)
         for update in updates:
             print(f"{update.path} = {update.value!r} (was {update.before!r})")
@@ -374,6 +422,8 @@ def run_subject(
         if len(result.applied) != len(updates):
             sys.exit(1)
         return
+    from murineshiftwork.config import subject_dir_of
+
     config = _config(config_dir, files)
     document = config.bridge.document
     loaded = config.bridge.loaded
@@ -382,17 +432,19 @@ def run_subject(
             identity = document.subjects[name].identity
             project_text = getattr(identity, "project", None) or "-"
             state = loaded.state_sources.get(name, "-")
+            folder = subject_dir_of(name, identity)
             print(
-                f"{name:<28} project {project_text:<16} state {state}  "
+                f"{name:<12} folder {folder:<28} project {project_text:<16} "
+                f"state {state}  "
                 f"[{_defined_at(config, 'subjects', name)}]"
             )
         return
     if subcommand == "show":
-        if subject not in document.subjects:
-            raise EntityCommandError(f"no subject {subject!r} in the config")
+        subject = find_subject(config, subject)
         entry = document.subjects[subject].model_dump(mode="json", exclude_none=True)
         state = entry.pop("state", None)
-        print(f"# {_defined_at(config, 'subjects', subject)}")
+        folder = subject_dir_of(subject, document.subjects[subject].identity)
+        print(f"# {_defined_at(config, 'subjects', subject)}, folder {folder}")
         print(yaml.safe_dump({subject: entry}, sort_keys=False).rstrip())
         if state:
             from murineshiftwork.config.models import state_revision

@@ -21,7 +21,7 @@ from murineshiftwork.logic.config import io as config_io  # noqa: E402
 from murineshiftwork.logic.config.models import ValveCalibration  # noqa: E402
 from murineshiftwork.logic.state_v3 import StateRecorder, active_recorder  # noqa: E402
 
-SUBJECT = "s001_m0001"
+SUBJECT = "s001"
 POINTS = [[0.01, 0.5], [0.05, 2.0], [0.1, 4.5]]
 
 
@@ -67,7 +67,7 @@ def _tree(root: Path) -> Path:
             "setups": {"s": {"machine": "rig", "uses": {"bpod": "bpod", "box": "box"}}}
         },
         "subjects/s.yaml": {
-            "subjects": {SUBJECT: {"identity": {"subject_id": "s001"}}}
+            "subjects": {SUBJECT: {"identity": {"animal_id": "m0001"}}}
         },
         "state/s.yaml": {
             "subjects": {
@@ -192,6 +192,19 @@ def test_a_failed_quality_check_records_nothing_unless_forced(recorder, monkeypa
     assert config_io.update_valve_calibration("x", "s", 1, cal) is False
     assert not recorder.connector.path("state").exists()
     assert config_io.update_valve_calibration("x", "s", 1, cal, force=True) is True
+
+
+def test_a_task_names_the_subject_by_its_folder_name(recorder):
+    # tasks receive the folder name as ``subject``; state is recorded under the key
+    folder = f"{SUBJECT}_m0001"
+    assert config_io.load_subject_config("x", folder).task_state == {
+        "t": {"curriculum": {"level": 3}}
+    }
+    config_io.save_subject_task_state("x", folder, "t", {"curriculum": {"level": 4}})
+    (line,) = _lines(recorder)
+    assert line["target"]["name"] == SUBJECT
+    record = recorder.finish()
+    assert len(record["applied"]) == 1
 
 
 @pytest.mark.parametrize(
