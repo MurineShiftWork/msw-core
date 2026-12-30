@@ -136,6 +136,7 @@ def config(tmp_path, monkeypatch):
         def prepare(self, setup, subject, task, mode=None, **kw):
             state.asked.append((setup, subject, task))
             state.asked.append(("prepare", kw.get("host_set")))
+            state.secrets_for = kw.get("secrets_for")
             return SimpleNamespace(
                 setup=SetupConfig(name=setup, cameras=groups()),
                 settings=dict(state.settings),
@@ -376,3 +377,44 @@ def test_no_config_exits_2(capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "no-host.yaml"))
     assert check_cameras("rig", as_json=True) == 2
     assert "MSW_MACHINE_CONFIG" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_a_dry_run_lists_what_would_be_checked_and_contacts_nothing(config, capsys):
+    agents = {"agent-a": {"url": "http://agent-a.example.invalid/api/v1"}}
+    config.groups = [
+        BEHAVIOUR,
+        {**PUPIL, "settings": {**PUPIL["settings"], "agents": agents}},
+    ]
+    assert check_cameras("rig", dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert FakeBackend.instances == []  # no backend loaded, configured or asked
+    assert "12345678" in out and "http://agent-a.example.invalid/api/v1" in out
+    assert "no camera agent token in the host file" in out
+    assert "dry run: 2 group(s) would be checked; nothing contacted" in out
+
+
+def test_a_dry_run_in_json_names_the_secrets_not_their_values(config, capsys):
+    config.groups = [{**PUPIL, "settings": {**PUPIL["settings"], "token": "tok-1"}}]
+    assert check_cameras("rig", as_json=True, dry_run=True) == 0
+    text = capsys.readouterr().out
+    data = json.loads(text)
+    assert data["dry_run"] is True and data["ok"] is True
+    assert data["groups"][0]["units"] == [{"name": "eye", "hw_id": ""}]
+    assert data["groups"][0]["config"].endswith("ensemble.yaml")
+    assert "tok-1" not in text
+    assert FakeBackend.instances == []
+
+
+def test_a_dry_run_reports_a_config_error(config, capsys):
+    assert check_cameras("other", dry_run=True) == 2
+    assert "no setup 'other' in the config" in capsys.readouterr().err
+
+
+def test_a_task_check_binds_the_camera_secrets_only(config, capsys):
+    check_cameras("rig", task="sequence")
+    assert config.secrets_for == ("cameras",)
+
+
+def test_the_parser_takes_dry_run():
+    args = parse_args(["cameras", "check", "rig", "--dry-run"])
+    assert args["dry_run"] is True

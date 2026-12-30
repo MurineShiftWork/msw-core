@@ -573,3 +573,61 @@ def test_host_set_refuses_camera_agent_keys(
     host = _host(services={"camera_agents": _agents()})
     with pytest.raises(BindError, match=re.escape(message)):
         bind(camera_run, host, simulate=True, claims=CAMERA_CLAIMS, host_set=[item])
+
+
+def test_a_camera_check_binds_only_the_secrets_the_cameras_use(
+    camera_run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "none.yaml"))
+    (tmp_path / "none.yaml").write_text("schema_version: 3\nmachine: rig\n")
+    monkeypatch.delenv("MSW_SECRET_LAB_TOKEN", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    token = {"secret": "camera_agent_token"}
+    host = _host(
+        services={
+            "lab": {"token": {"secret": "lab_token"}},
+            "camera_agents": _agents(token=token),
+        }
+    )
+    monkeypatch.setenv("MSW_SECRET_CAMERA_AGENT_TOKEN", "tok-1")
+    with pytest.raises(BindError, match="secret lab_token"):
+        bind(camera_run, host, simulate=True, claims=CAMERA_CLAIMS)
+    bound = bind(
+        camera_run,
+        host,
+        simulate=True,
+        claims=CAMERA_CLAIMS,
+        secrets_for=("cameras",),
+    )
+    assert bound.secrets == {"camera_agent_token": "env"}
+    from murineshiftwork.logic.config.models import CameraGroup
+
+    (group,) = bound.with_camera_agents(
+        [CameraGroup(name="rce", backend="rce", settings={"config": "cams.yaml"})]
+    )
+    assert group.settings["token"].reveal() == "tok-1"
+    monkeypatch.delenv("MSW_SECRET_CAMERA_AGENT_TOKEN")
+    with pytest.raises(BindError, match="secret camera_agent_token"):
+        bind(
+            camera_run,
+            host,
+            simulate=True,
+            claims=CAMERA_CLAIMS,
+            secrets_for=("cameras",),
+        )
+
+
+def test_secrets_for_names_sections_or_entries(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "none.yaml"))
+    (tmp_path / "none.yaml").write_text("schema_version: 3\nmachine: rig\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MSW_SECRET_LAB_TOKEN", raising=False)
+    host = _host(services={"lab": {"token": {"secret": "lab_token"}}})
+    bound = bind(run, host, simulate=True, claims=CLAIMS, secrets_for=())
+    assert bound.secrets == {}
+    bound = bind(run, host, simulate=True, claims=CLAIMS, secrets_for=("devices",))
+    assert "services" not in bound._filled
+    with pytest.raises(BindError, match="secret lab_token"):
+        bind(run, host, simulate=True, claims=CLAIMS, secrets_for=("services.lab",))

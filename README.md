@@ -100,11 +100,17 @@ never exits `130`.
 
 ```sh
 msw cameras check (<setup> | --setup <setup>) [--task <task> [-s <subject>]]
-        [-cd DIR] [-f FILE ...] [--host-set KEY=VALUE ...] [--json]
+        [-cd DIR] [-f FILE ...] [--host-set KEY=VALUE ...] [--dry-run] [--json]
 ```
 
 The config is read as `msw run` reads it; with `--task` the groups come from the
-run that task would resolve for the subject (default `_test_subject`).
+run that task would resolve for the subject (default `_test_subject`). Only the
+secrets the cameras use (the camera agents' token, `services.camera_agents.token`)
+must be set on this host; another service's secret is not bound for the check.
+`--dry-run` stops after resolving and contacts nothing: it lists each group with its
+backend, units, camera agents and their addresses on this host, and the secrets
+bound for them (name and source, never the value); exit `0` when the config
+resolves, `2` when it does not.
 
 Loads, configures and preflights the setup's camera groups through their backends and
 never records; no Bpod or other device is needed. Without `--task` every group is checked;

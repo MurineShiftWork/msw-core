@@ -57,7 +57,7 @@ import difflib
 import re
 import socket
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -73,6 +73,8 @@ HOST_FILE_ORIGIN: Final = "host file"
 CAMERA_AGENTS: Final = "camera_agents"
 """Host service of the camera agents: ``<agent>: {url}`` and ``token``."""
 CAMERA_AGENTS_TOKEN: Final = "token"
+SECRETS_OF_CAMERAS: Final = "cameras"
+"""``bind(secrets_for=...)``: the camera devices and the camera agents' token."""
 #: a ``--host-set`` key part that names a secret: refused on the command line
 _SECRET_WORDS: Final = re.compile(
     r"token|secret|password|passwd|credential|api_?key", re.IGNORECASE
@@ -366,6 +368,7 @@ def bind(
     claims: Any = None,
     now: datetime | None = None,
     host_set: Any = (),
+    secrets_for: Collection[str] | None = None,
 ) -> BoundRun:
     """Bind ``run`` with this host's file (``host``, else the host lookup).
 
@@ -382,6 +385,13 @@ def bind(
         now: the time valve calibrations are aged against.
         host_set: ``--host-set KEY=VALUE`` items, merged over the host file for
             this run (:func:`parse_host_set`).
+        secrets_for: fill only the secrets of these parts of the run, each a
+            section (``devices``, ``services``, ``settings``, ``camera_agents``),
+            one entry of it (``devices.cams-1``) or ``cameras`` (every camera
+            device and the camera agents' token); every secret when not given.
+            A command that uses part of the run (``msw cameras check``) asks for
+            that part only, so an unset secret it never sends does not refuse it.
+            :meth:`BoundRun.secret_filled` then holds the filled parts only.
 
     Raises:
         BindError: with every reason the run cannot be bound.
@@ -511,6 +521,8 @@ def bind(
         sections[CAMERA_AGENTS] = {
             CAMERA_AGENTS_TOKEN: agents_block[CAMERA_AGENTS_TOKEN]
         }
+    if secrets_for is not None:
+        sections = _secret_parts(sections, secrets_for)
     secrets, filled = _secrets(sections, problems)
 
     # 8. derived
@@ -812,6 +824,36 @@ def _secrets(
     return sources, filled.config or {}
 
 
+def _secret_parts(
+    sections: Mapping[str, Any], parts: Collection[str]
+) -> dict[str, Any]:
+    """The parts of ``sections`` named in ``parts`` (``section`` or
+    ``section.entry``), in the same shape."""
+    out: dict[str, Any] = {}
+    for part in _expand_parts(sections, parts):
+        section, _, entry = part.partition(".")
+        if section not in sections:
+            continue
+        if not entry:
+            out[section] = sections[section]
+        elif isinstance(sections[section], Mapping) and entry in sections[section]:
+            out.setdefault(section, {})[entry] = sections[section][entry]
+    return out
+
+
+def _expand_parts(sections: Mapping[str, Any], parts: Collection[str]) -> list[str]:
+    """``parts`` with ``cameras`` replaced by the camera devices and agents."""
+    out = [p for p in parts if p != SECRETS_OF_CAMERAS]
+    if SECRETS_OF_CAMERAS in parts:
+        out.append(CAMERA_AGENTS)
+        out += [
+            f"devices.{name}"
+            for name, device in (sections.get("devices") or {}).items()
+            if isinstance(device, Mapping) and device.get("type") == "cameras"
+        ]
+    return out
+
+
 def _secret_names(value: Any) -> set[str]:
     from msw_plugin_api.secrets import secret_ref_name
 
@@ -928,6 +970,7 @@ __all__ = [
     "CAMERA_AGENTS",
     "HOST_FILE_ORIGIN",
     "HOST_SET_ORIGIN",
+    "SECRETS_OF_CAMERAS",
     "BindError",
     "BoundRun",
     "HostSetError",
