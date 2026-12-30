@@ -123,6 +123,37 @@ Exit codes: `0` every camera ready, `1` a camera missing or failed, `2` a config
 (unknown backend, settings the backend refuses, missing RCE ensemble YAML or Bonsai
 executable).
 
+## Valve actions and calibrations
+
+```sh
+msw action --setup <setup> <bpod> (valve_pulse | valve_flush) valve_id=N
+        [duration_s=S | volume_ul=UL] [n_pulses=N] [inter_pulse_s=S]
+        [-cd DIR] [-f FILE ...] [--host-set KEY=VALUE ...] [--simulate]
+msw calibration plot [--setup <setup> | --machine <machine>] [--out DIR] [-cd DIR] [-f FILE ...]
+```
+
+Both read the config as `msw run` reads it. `msw action` binds the setup on this host
+(machine and setup levels, no task): the Bpod is the device the setup uses as `bpod`
+(named by role or device name), opened at its `port` or `port_by_path`; the valve
+must be one the setup's box declares, so a valve the box lacks never opens;
+`volume_ul` becomes an open time through the valve's calibration in force, the one a
+run uses. A live session on the setup refuses the action (the setup lock is held
+while the valve runs). `--simulate` prints the action and opens nothing; only a real
+action needs the Bpod's device link. Refusals are one line (`msw action refused:
+...`, exit `1`); the removed `-b`/`--port-bpod` names its replacement (exit `2`).
+
+Valve calibrations are state: `state/machines.<machine>.yaml` holds them
+(`machines.<m>.boxes.<b>.valves.<n>.calibration`) and `machines/<m>.yaml` only
+declares each valve (`valves: {<n>: {}}`). `msw calibration plot` writes one PDF per
+box with calibrated valves (`<machine>.<box>--<time>.pdf`): the points and the
+curve a run uses (the stored fit, else a fit of the points), each valve labelled
+with its date and source. It needs no host file of that machine. A calibration is
+measured by a run of a calibration procedure (`msw run -t
+_calibration_liquid_static`); its result is a state update of that run and goes
+where the run's state goes (`--state-to`). A simulated run records the update in
+the session and never applies it (`state_apply` lists it as `not applied:
+simulated run`).
+
 ## Rig sign-off commands
 
 Three commands for checking a rig PC (Windows or Linux) without starting a run. Each

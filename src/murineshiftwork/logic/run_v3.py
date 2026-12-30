@@ -449,26 +449,15 @@ class V3Config:
             ConfigError: the config refuses the setup.
             BindError: this host cannot bind it (another machine's setup).
         """
-        from murineshiftwork.config import RunRequest
         from murineshiftwork.config.frozen import thaw
-        from murineshiftwork.config.layered_resolve import resolve_layered
 
-        from murineshiftwork.logic.bind import SECRETS_OF_CAMERAS, bind
+        from murineshiftwork.logic.bind import SECRETS_OF_CAMERAS
         from murineshiftwork.logic.migrate.view import RunView, v2_camera_groups
 
-        if setup not in self.bridge.document.setups:
-            raise RunV3Error(f"no setup {setup!r} in the config")
-        kw: dict[str, Any] = {"claims": self.bridge.claims}
-        if self.bridge.load_reference is not None:
-            kw["load_reference"] = self.bridge.load_reference
-        run = resolve_layered(self.bridge.loaded, RunRequest.check_run(setup), **kw).run
-        bound = bind(
-            run,
-            host,
-            simulate=True,
-            host_set=host_set,
-            secrets_for=(SECRETS_OF_CAMERAS,),
+        bound = self.bind_setup(
+            setup, host=host, host_set=host_set, secrets_for=(SECRETS_OF_CAMERAS,)
         )
+        run = bound.run
         view = RunView(
             task="",
             settings=bound.settings,
@@ -481,6 +470,46 @@ class V3Config:
             procedure=None,
         )
         return bound.with_camera_agents(v2_camera_groups(view)), bound
+
+    def bind_setup(
+        self,
+        setup: str,
+        *,
+        host: Any = None,
+        host_set: Sequence[str] = (),
+        simulate: bool = True,
+        secrets_for: Collection[str] | None = None,
+    ) -> Any:
+        """The check run of ``setup`` (machine and setup levels only: no task, no
+        subject) bound on this host: its devices, its box with the calibrations in
+        force, ports and paths. ``simulate`` (default) binds without the device
+        links; a command that opens a device binds with ``simulate=False``, so a
+        missing link refuses it. ``secrets_for`` as for :func:`~murineshiftwork.
+        logic.bind.bind`.
+
+        Raises:
+            RunV3Error: the setup is not in the config.
+            ConfigError: the config refuses the setup.
+            BindError: this host cannot bind it (another machine's setup).
+        """
+        from murineshiftwork.config import RunRequest
+        from murineshiftwork.config.layered_resolve import resolve_layered
+
+        from murineshiftwork.logic.bind import bind
+
+        if setup not in self.bridge.document.setups:
+            raise RunV3Error(f"no setup {setup!r} in the config")
+        kw: dict[str, Any] = {"claims": self.bridge.claims}
+        if self.bridge.load_reference is not None:
+            kw["load_reference"] = self.bridge.load_reference
+        run = resolve_layered(self.bridge.loaded, RunRequest.check_run(setup), **kw).run
+        return bind(
+            run,
+            host,
+            simulate=simulate,
+            host_set=host_set,
+            secrets_for=secrets_for,
+        )
 
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""

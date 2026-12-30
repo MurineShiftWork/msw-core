@@ -1,10 +1,14 @@
 from argparse import (
+    SUPPRESS,
+    Action,
     ArgumentDefaultsHelpFormatter,
     ArgumentParser,
     RawDescriptionHelpFormatter,
 )
 from textwrap import dedent
 
+from murineshiftwork.cli.action import run_action
+from murineshiftwork.cli.calibration import run_calibration
 from murineshiftwork.cli.cameras import run_cameras_check
 from murineshiftwork.cli.cameras_reset import run_cameras_reset
 from murineshiftwork.cli.config import (
@@ -25,8 +29,6 @@ from murineshiftwork.cli.defaults import (
 )
 from murineshiftwork.cli.doctor import run_doctor
 from murineshiftwork.cli.execute import (
-    run_action,
-    run_calibration,
     run_init,
     run_setup,
     run_subject,
@@ -490,20 +492,40 @@ Available tasks:
 def make_subparser_calibration(sub_parsers):
     p = sub_parsers.add_parser(
         "calibration",
-        help="Calibration utilities (plot, inspect)",
+        help="Valve calibrations of the config (plot)",
         epilog=_CREDIT_EPILOG,
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Valve calibrations, read from the schema 3 config as msw run reads it.
+            Calibrations are state: state/machines.<machine>.yaml holds them per
+            box and valve; the machine file only declares each valve.
+
+            plot: one PDF per box with calibrated valves, its points and the
+            curve a run uses (the stored fit, else a fit of the points).
+
+            A calibration is measured by a run of a calibration procedure
+            (msw run -t _calibration_liquid_static); its result goes where the
+            run's state goes (--state-to), and a simulated run never writes it.
+            """
+        ),
     )
     p.add_argument(
         "action",
         choices=["plot"],
-        help="plot: save valve calibration curves as PDF",
+        help="plot: save valve calibration curves as PDF, one per box",
     )
     p.add_argument(
         "--setup",
         type=str,
         default="",
-        help="Setup name to plot (plots all setups if omitted)",
+        help="Plot the box this setup uses (default: every box)",
+    )
+    p.add_argument(
+        "--machine",
+        type=str,
+        default="",
+        help="Plot every box of this machine (default: every box)",
     )
     p.add_argument(
         "--out",
@@ -518,27 +540,65 @@ def make_subparser_calibration(sub_parsers):
         dest="config_dir",
         type=str,
         default="",
-        help="Config tree (default: the host file's paths.config)",
+        metavar="DIR",
+        help="Schema 3 config tree (default: the host file's paths.config)",
+    )
+    p.add_argument(
+        "-f",
+        "--file",
+        action="append",
+        default=[],
+        dest="files",
+        metavar="FILE",
+        help="A config file loaded after the tree (repeatable), e.g. a state file "
+        "holding calibrations",
     )
     p.set_defaults(func=run_calibration)
+
+
+class _RemovedFlag(Action):
+    """A flag a command no longer takes: one line naming what replaces it, exit 2."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        kwargs.pop("nargs", None)
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.exit(
+            2,
+            f"{parser.prog}: {option_string} was removed; "
+            f"{REMOVED_RUN_FLAGS[option_string]}\n",
+        )
 
 
 def make_subparser_action(sub_parsers):
     p = sub_parsers.add_parser(
         "action",
-        help="Trigger a one-shot hardware action (valve pulse, LED flash, etc.)",
+        help="Run one valve action on a setup's Bpod (pulse, flush)",
         formatter_class=ArgparseFormatter,
         description=dedent(
             """\
-            Execute a discrete hardware action on a named setup device.
+            Run one valve action on the Bpod a setup uses.
 
-            Phase 1 (current): opens a fresh exclusive connection: do NOT run while a
-            task session is active on the same hardware.
+            The config is read as msw run reads it. The Bpod and its port come from
+            the setup's machine; the valve must be one the setup's box declares; a
+            volume (volume_ul) is turned into an open time through the valve's
+            calibration in force (the config's state/machines.<machine>.yaml).
+            A live session on the setup refuses the action. --simulate opens
+            nothing and prints what would happen.
+
+            Actions and parameters (KEY=VALUE):
+              valve_pulse  valve_id=N, duration_s (0.025) or volume_ul,
+                           n_pulses (1), inter_pulse_s (0.150)
+              valve_flush  valve_id=N, duration_s (0.050) or volume_ul,
+                           n_pulses (200), inter_pulse_s (0.100)
+
+            The device is the setup's role (bpod) or the machine's device name.
 
             Examples:
               msw action --setup setup-1 bpod valve_pulse valve_id=1 duration_s=0.025
-              msw action --setup setup-1 bpod valve_pulse valve_id=1 n_pulses=5 duration_s=0.05
-              msw action --setup setup-1 bpod valve_flush valve_id=3
+              msw action --setup setup-1 bpod valve_pulse valve_id=1 volume_ul=2 n_pulses=5
+              msw action --setup setup-1 bpod valve_flush valve_id=3 --simulate
             """
         ),
         epilog=_CREDIT_EPILOG,
@@ -547,38 +607,27 @@ def make_subparser_action(sub_parsers):
         "--setup",
         type=str,
         required=True,
-        help="Setup name",
+        help="Setup name, as defined in the config (setups.<name>)",
     )
+    for flag in ("-b", "--port-bpod"):
+        p.add_argument(flag, action=_RemovedFlag, help=SUPPRESS)
     p.add_argument(
-        "-cd",
-        "--config-dir",
+        "device",
         type=str,
-        default="",
-        dest="config_dir",
-        help="Config tree (default: the host file's paths.config)",
-    )
-    p.add_argument(
-        "-b",
-        "--port-bpod",
-        type=str,
-        default="/dev/ttyACM0",
-        dest="serial_port_bpod",
-        help="Serial port for Bpod",
-    )
-    p.add_argument(
-        "device", type=str, help="Device key from the setup YAML (e.g. 'bpod')"
+        help="The setup's Bpod: its role (bpod) or the machine's device name",
     )
     p.add_argument(
         "action",
         type=str,
-        help="Action name (e.g. 'valve_pulse', 'valve_flush')",
+        help="valve_pulse or valve_flush",
     )
     p.add_argument(
         "params",
         nargs="*",
         metavar="KEY=VALUE",
-        help="Optional action parameters (e.g. valve_id=1 duration_s=0.025)",
+        help="Action parameters (valve_id=1 duration_s=0.025, or volume_ul=2)",
     )
+    _add_config_args(p, state=False)
     _add_dev_args(p)
     p.set_defaults(func=run_action)
 

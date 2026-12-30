@@ -72,14 +72,12 @@ V2_ONLY = [
     ["tasks", "modes", "sequence"],
     ["configs", "archive", "subjects/s001_m0001.yaml"],
     ["doctor", "--setup", "setup-x", "--skip-hardware"],
-    ["action", "bpod", "valve", "--setup", "setup-x"],
-    ["calibration", "plot"],
 ]
 
 
 def _name(argv: list[str]) -> str:
-    # the subcommand as the refusal names it (doctor and action have none)
-    return " ".join(w for w in argv[:2] if not w.startswith("-") and w != "bpod")
+    # the subcommand as the refusal names it (doctor has none)
+    return " ".join(w for w in argv[:2] if not w.startswith("-"))
 
 
 @pytest.mark.parametrize("argv", V2_ONLY, ids=lambda argv: " ".join(argv[:2]))
@@ -110,6 +108,8 @@ def v2_tree(tmp_path: Path) -> Path:
         ["run", "-t", "task-a", "-s", "s001_m0001", "--setup", "setup-x"],
         ["cameras", "check", "setup-x"],
         ["cameras", "reset", "--setup", "setup-x"],
+        ["action", "bpod", "valve_pulse", "--setup", "setup-x"],
+        ["calibration", "plot"],
     ],
     ids=lambda argv: " ".join(argv[:2]),
 )
