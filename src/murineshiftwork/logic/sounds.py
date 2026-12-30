@@ -104,6 +104,11 @@ class StereoSound:
         **kwargs,
     ):
         super().__init__()
+        # a simulated run never opens the sound device (SoundServerClient plays nothing
+        # under simulate; a task opening StereoSound itself is refused)
+        from murineshiftwork.hardware.simulate_guard import refuse_real_hardware
+
+        refuse_real_hardware("sound device", str(sound_device or ""))
 
         # Instance-level sounds dict (not class-level: avoid cross-instance sharing)
         self._sounds: dict = {}

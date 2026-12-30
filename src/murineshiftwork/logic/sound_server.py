@@ -35,6 +35,8 @@ import os
 import sys
 import time
 
+from murineshiftwork.hardware.simulate_guard import is_simulated
+
 log = logging.getLogger(__name__)
 
 # Command tags on the client -> server queue.
@@ -167,6 +169,11 @@ class SoundServerClient:
         # normal use opens PortAudio; the pure-IPC benchmark (measure=True) skips it unless asked
         if open_audio is None:
             open_audio = not measure
+        if open_audio and is_simulated():
+            # a simulated run never opens the sound device: the server plays nothing
+            # and hands back the codes a real device would (the null backend)
+            log.info("simulate: sound device not opened; cues are not played")
+            open_audio = False
         self._sounds: dict = {}  # local mirror of registered codes (parity with StereoSound.sounds)
         self._alive = True
         self._warned_dead = False
