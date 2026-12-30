@@ -1274,19 +1274,22 @@ def make_subparser_cameras(sub_parsers):
 def make_subparser_doctor(sub_parsers):
     p = sub_parsers.add_parser(
         "doctor",
-        help="Check that this machine can run a setup (rig sign-off)",
+        help="Check that this install and host can run (and a setup's hardware)",
         formatter_class=ArgparseFormatter,
         description=dedent(
             """\
             One report, each check ok/warn/fail/skip: python and platform, msw-core
-            and msw plugin versions, machine config, config and data dirs,
-            'config validate' of the setup, then (unless --skip-hardware) the
-            run's device preflight (each serial device opened and closed, data dir
-            write test), 'cameras check', and an Open Ephys status GET when an OE
-            URL is configured.
+            and msw plugin versions, every msw entry point loads, task extras whose
+            packages are missing, the host file, the schema 3 config (read as msw
+            run reads it: -cd or the host file's paths.config, and -f), the host's
+            machine in it, every secret referenced is defined on this host, and
+            msw-open-ephys when the machine declares an openephys service.
 
-            Exit codes: 0 no check failed, 1 a check failed, 2 config dir or setup
-            not found.
+            With --setup (unless --skip-hardware): 'msw hardware check' of the
+            setup, one line per check, and 'msw cameras check' of the setup.
+
+            Exit codes: 0 no check failed, 1 a check failed, 2 the config or the
+            setup not found.
             """
         ),
         epilog=_CREDIT_EPILOG,
@@ -1294,19 +1297,28 @@ def make_subparser_doctor(sub_parsers):
     p.add_argument(
         "--setup",
         type=str,
-        required=True,
-        help="Setup name",
+        default="",
+        help="Setup whose hardware is checked (setups.<name>); without it only "
+        "the install, host file and config are checked",
     )
     p.add_argument(
         "--skip-hardware",
         action="store_true",
         dest="skip_hardware",
-        help="Skip devices, cameras and Open Ephys",
+        help="With --setup: skip the hardware and camera checks",
     )
     p.add_argument(
         "--json", action="store_true", dest="as_json", help="Print the report as JSON"
     )
-    p.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    p.add_argument(
+        "-o",
+        "--out-path",
+        type=str,
+        default="",
+        dest="out_path",
+        help="Data dir checked, as msw run -o (default: the host file's paths.data)",
+    )
+    _add_config_args(p, state=False)
     p.set_defaults(func=run_doctor)
 
 
