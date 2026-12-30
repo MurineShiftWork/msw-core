@@ -1,17 +1,16 @@
-"""msw tasks subcommand handlers: list, defaults, init-configs."""
+"""msw tasks subcommand handlers: list, defaults, modes."""
 
 import importlib
 import logging
-import shutil
 import sys
+from collections.abc import Sequence
 from importlib.metadata import entry_points
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from murineshiftwork.logic.config.ini import read_task_modes
-from murineshiftwork.logic.machine_config import resolve_config_dir
-from murineshiftwork.logic.task_settings import merge_task_modes
 
 # ---------------------------------------------------------------------------
 # Task YAML schema
@@ -160,7 +159,23 @@ def _task_yaml_path(task_name: str) -> Path:
     return Path(mod.__file__).parent / "task.yaml"
 
 
-def run_tasks_list(filter="", config_dir="", **kwargs):
+def _config(config_dir: str = "", files: Sequence[str] = ()) -> Any:
+    """The schema 3 config a listing adds to the installed packages: the tree from
+    ``-cd`` or the host file's ``paths.config``, and ``-f`` files, read as ``msw
+    run`` reads them; ``None`` without either (installed packages only)."""
+    from murineshiftwork.logic.config_source import config_source, host_config_dir
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    if not config_dir and not files and not host_config_dir(strict=True):
+        return None
+    source = config_source(config_dir, files, need_aliases=False)
+    return V3Config.from_source(source)
+
+
+def run_tasks_list(filter="", config_dir="", files=(), **kwargs):
+    """List the installed tasks; with a config, mark the ones it defines settings
+    for and the ones its alias table cannot run, and name the tasks it defines that
+    are not installed."""
     all_tasks = list_available_tasks()
     if filter:
         all_tasks = [t for t in all_tasks if filter.lower() in t.lower()]
@@ -169,8 +184,24 @@ def run_tasks_list(filter="", config_dir="", **kwargs):
     calibration = sorted(t for t in all_tasks if t.startswith("_calibration"))
     tests = sorted(t for t in all_tasks if t.startswith("_test"))
 
-    _config_dir = resolve_config_dir(cli_override=config_dir)
-    overlay_dir = Path(_config_dir) / "tasks" if _config_dir else None
+    config = _config(config_dir, files)
+    defined: set[str] = set()
+    runnable: set[str] | None = None
+    if config is not None:
+        document = config.bridge.document
+        defined = set(document.tasks) | set(document.procedures)
+        if config.migrate["aliases"]:
+            runnable = set(config.bridge.packages)
+
+    def tags(name: str) -> str:
+        out = []
+        if config is not None:
+            procedure = config.bridge.table.procedure(name)
+            if name in defined or procedure in defined:
+                out.append("config")
+        if runnable is not None and name not in runnable:
+            out.append("not in the alias table")
+        return f"  [{', '.join(out)}]" if out else ""
 
     for heading, group in (
         ("Tasks", main),
@@ -181,12 +212,18 @@ def run_tasks_list(filter="", config_dir="", **kwargs):
             continue
         print(f"\n{heading}:")
         for name in group:
-            has_overlay = (
-                " [overlay]"
-                if overlay_dir and (overlay_dir / name / "task.yaml").exists()
-                else ""
-            )
-            print(f"  {name}{has_overlay}")
+            print(f"  {name}{tags(name)}")
+    if config is not None:
+        procedures = {config.bridge.table.procedure(t) for t in list_available_tasks()}
+        missing = sorted(
+            t
+            for t in defined - set(list_available_tasks()) - procedures
+            if not filter or filter.lower() in t.lower()
+        )
+        if missing:
+            print("\nIn the config, not installed:")
+            for name in missing:
+                print(f"  {name}")
     print()
 
 
@@ -217,13 +254,49 @@ def run_tasks_defaults(task="", **kwargs):
     print(yaml_path.read_text(encoding="utf-8"))
 
 
-def run_tasks_modes(task="", config_dir="", **kwargs):
-    """Print the modes ``--mode`` accepts for a task, as ``msw run`` merges them.
+def _config_modes(config: Any, task: str) -> dict[str, tuple[str, list[str]]]:
+    """The modes the config defines for ``task`` (a procedure's presets): mode to
+    ``(file:line, keys it sets)``."""
+    from murineshiftwork.config.frozen import thaw
 
-    Modes come from the bundled task.yaml and from ``<config_dir>/tasks/<task>/task.yaml``,
-    merged per mode with ``merge_task_modes`` (the same call ``msw run`` makes). Each mode is
-    tagged with where it is defined: ``[bundled]``, ``[overlay]`` or ``[bundled+overlay]``.
-    Without a config_dir only the bundled modes are listed.
+    loaded = config.bridge.loaded
+    procedure = config.bridge.table.procedure(task)
+    head = (
+        ("procedures", procedure, "presets") if procedure else ("tasks", task, "modes")
+    )
+    block: Any = thaw(loaded.raw)
+    for key in head:
+        block = block.get(key) if isinstance(block, dict) else None
+    out = {}
+    for mode, body in (block or {}).items():
+        path = (*head, str(mode))
+        label = next(
+            (lbl for p, lbl in loaded.sources.items() if p[: len(path)] == path), ""
+        )
+        line = loaded.lines.get((label, path))
+        keys = sorted(_dotted_leaves(body))
+        out[str(mode)] = (f"{label}:{line}" if line else label, keys)
+    return out
+
+
+def _dotted_leaves(value: Any, prefix: str = "") -> list[str]:
+    if isinstance(value, dict) and value:
+        return [
+            leaf
+            for k, sub in value.items()
+            for leaf in _dotted_leaves(sub, f"{prefix}{k}.")
+        ]
+    return [prefix.rstrip(".")] if prefix else []
+
+
+def run_tasks_modes(task="", config_dir="", files=(), **kwargs):
+    """Print the modes ``--mode`` accepts for a task.
+
+    The installed package's modes (its ``task.yaml``, keys as the package names
+    them); with a config (``-cd``, the host file's ``paths.config``, ``-f``) also the
+    modes the config defines (``tasks.<task>.modes``, a procedure's
+    ``procedures.<p>.presets``), each with its file and line and its schema 3 keys.
+    A mode both define is applied as the package's with the config's on top.
     """
     if not task:
         print(
@@ -243,68 +316,21 @@ def run_tasks_modes(task="", config_dir="", **kwargs):
         sys.exit(1)
 
     yaml_path = _task_yaml_path(name)
-    _config_dir = resolve_config_dir(cli_override=config_dir)
-    overlay_path = (
-        Path(_config_dir) / "tasks" / name / "task.yaml" if _config_dir else None
-    )
-    if not yaml_path.exists() and not (overlay_path and overlay_path.exists()):
-        print(f"Error: no task.yaml found for '{name}' at {yaml_path}", file=sys.stderr)
-        sys.exit(1)
+    package = read_task_modes(str(yaml_path)) if yaml_path.exists() else {}
+    config = _config(config_dir, files)
+    defined = _config_modes(config, name) if config is not None else {}
 
-    bundled = read_task_modes(str(yaml_path))
-    overlay = read_task_modes(str(overlay_path)) if overlay_path else {}
-    modes = merge_task_modes(bundled, overlay)
-
-    if not modes:
+    if not package and not defined:
         print(f"{name}: no named modes defined.")
         return
 
     print(f"\n{name} modes:\n")
-    for mode_name, overrides in modes.items():
-        source = "+".join(
-            label
-            for label, layer in (("bundled", bundled), ("overlay", overlay))
-            if mode_name in layer
-        )
-        tag = f"[{source}]"
-        if overrides:
-            keys = ", ".join(sorted(overrides.keys()))
-            print(f"  {mode_name:<30}  {tag:<18}  overrides: {keys}")
-        else:
-            print(f"  {mode_name:<30}  {tag}")
-    if overlay_path and overlay_path.exists():
-        print(f"\n  overlay: {overlay_path}")
+    for mode_name in sorted(set(package) | set(defined)):
+        if mode_name in package:
+            keys = ", ".join(sorted(package[mode_name] or {}))
+            print(f"  {mode_name:<30}  [package]  " + (f"sets: {keys}" if keys else ""))
+        if mode_name in defined:
+            where, leaves = defined[mode_name]
+            keys = ", ".join(leaves)
+            print(f"  {mode_name:<30}  [config {where}]  sets: {keys}")
     print()
-
-
-def run_tasks_init_configs(tasks=None, config_dir="", force=False, **kwargs):
-    _config_dir = resolve_config_dir(cli_override=config_dir)
-    if not _config_dir:
-        print(
-            "Error: config_dir not set. Run 'msw init <config_dir>' first or pass -cd.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
-    all_tasks = list_available_tasks(detailed=True)
-    target_names = tasks if tasks else list(all_tasks.keys())
-
-    for name in target_names:
-        resolved = find_task_by_name(task_name=name)
-        if resolved is None or resolved not in all_tasks:
-            print(f"  skip  {name}  (not found)")
-            continue
-
-        src = all_tasks[resolved] / "task.yaml"
-        if not src.exists():
-            print(f"  skip  {resolved}  (no bundled task.yaml)")
-            continue
-
-        dst = Path(_config_dir) / "tasks" / resolved / "task.yaml"
-        if dst.exists() and not force:
-            print(f"  skip  {resolved}  (exists: use --force to overwrite)")
-            continue
-
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(src, dst)
-        print(f"  wrote {resolved}  ->  {dst}")

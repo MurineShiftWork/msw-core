@@ -18,7 +18,7 @@ from murineshiftwork.cli.execute import (
     run_init,
 )
 from murineshiftwork.cli.post import run_post_clean
-from murineshiftwork.cli.tasks import run_tasks_defaults, run_tasks_init_configs
+from murineshiftwork.cli.tasks import run_tasks_defaults
 from murineshiftwork.logic.session_lock import lock_path
 
 
@@ -195,7 +195,7 @@ def test_post_run_subcommand_is_gone():
     assert not hasattr(post, "run_post_run")
 
 
-# tasks defaults / init-configs
+# tasks defaults
 
 
 def test_tasks_defaults_prints_bundled_yaml(fake_tasks, capsys):
@@ -225,42 +225,3 @@ def test_tasks_defaults_task_without_yaml_exits_1(fake_tasks, capsys):
         run_tasks_defaults(task="demo_sequence")
     assert info.value.code == 1
     assert "no task.yaml" in capsys.readouterr().err
-
-
-def test_init_configs_writes_overlays_for_all_tasks(fake_tasks, tmp_path, capsys):
-    run_tasks_init_configs(config_dir=str(tmp_path))
-    for name in fake_tasks:
-        assert (tmp_path / "tasks" / name / "task.yaml").is_file()
-    assert capsys.readouterr().out.count("wrote") == len(fake_tasks)
-
-
-def test_init_configs_skips_existing_without_force(fake_tasks, tmp_path, capsys):
-    dst = tmp_path / "tasks" / "demo_sequence" / "task.yaml"
-    dst.parent.mkdir(parents=True)
-    dst.write_text("default:\n  iti: 99\n")
-    run_tasks_init_configs(tasks=["demo_sequence"], config_dir=str(tmp_path))
-    assert "iti: 99" in dst.read_text()
-    assert "use --force" in capsys.readouterr().out
-
-
-def test_init_configs_force_overwrites(fake_tasks, tmp_path):
-    dst = tmp_path / "tasks" / "demo_sequence" / "task.yaml"
-    dst.parent.mkdir(parents=True)
-    dst.write_text("default:\n  iti: 99\n")
-    run_tasks_init_configs(
-        tasks=["demo_sequence"], config_dir=str(tmp_path), force=True
-    )
-    assert yaml.safe_load(dst.read_text())["default"]["iti"] == 1.0
-
-
-def test_init_configs_unknown_task_is_skipped(fake_tasks, tmp_path, capsys):
-    run_tasks_init_configs(tasks=["zzz_none"], config_dir=str(tmp_path))
-    assert "not found" in capsys.readouterr().out
-    assert not (tmp_path / "tasks").exists()
-
-
-def test_init_configs_without_config_dir_exits_1(fake_tasks, machine_cfg, capsys):
-    with pytest.raises(SystemExit) as info:
-        run_tasks_init_configs()
-    assert info.value.code == 1
-    assert "config_dir not set" in capsys.readouterr().err

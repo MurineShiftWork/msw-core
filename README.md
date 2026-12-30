@@ -193,6 +193,25 @@ later `-f` file replaced says so. Exit `1` when nothing writes the key.
 `msw config upgrade`, `msw config migrate-subjects` and `msw configs` worked on the v2
 layout only and are retired: each prints one line pointing to `msw config migrate`.
 
+## Tasks and their modes
+
+```sh
+msw tasks list [--filter <text>] [-cd DIR] [-f FILE ...]
+msw tasks modes <task> [-cd DIR] [-f FILE ...]
+msw tasks defaults <task>
+```
+
+They work with the installed task packages alone. With a config (`-cd`, the host
+file's `paths.config`, `-f` files, read as `msw run` reads them), `list` marks a task
+the config defines settings for `[config]` and one its alias table cannot run
+`[not in the alias table]`, and lists the tasks the config defines that are not
+installed. `modes` lists the package's modes with the keys each sets as the package
+names them, and the modes the config defines (`tasks.<task>.modes`, a procedure's
+`procedures.<p>.presets`) with file, line and schema 3 keys; a mode both define
+applies the package's with the config's on top. `msw tasks init-configs` copied v2
+task overlays and is retired. `--filter` has no short form: `-f` is a config file, as
+in `msw run`.
+
 ## Rig sign-off commands
 
 Two commands for checking a rig PC (Windows or Linux) without starting a run. Each
