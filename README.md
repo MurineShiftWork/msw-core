@@ -13,12 +13,42 @@ Part of the [MurineShiftWork](https://github.com/MurineShiftWork) namespace pack
 ## Running a session
 
 ```sh
-msw run -s <subject> -t <task> --setup <setup> [--simulate]
+msw run --setup <setup> -s <subject> -t <task> [--mode MODE] [-cd DIR] [-f FILE ...]
+        [-ts KEY=VALUE ...] [--meta KEY=VALUE ...] [--simulate]
 ```
 
-Before any hardware opens, the run refuses a subject YAML whose `schema_version` is
-missing or older than this software's (`msw config migrate-subjects` upgrades it;
-the loader alone would migrate only in memory).
+**Config.** A run reads a schema 3 config: the config tree (`-cd DIR`, else the host
+file's `paths.config`), the run's own files (`-f FILE`, repeatable, recorded in
+`run.json` with their hashes and as provenance `cli:-f[n]:<file>`), or both. Every
+file is read and its machines, setups, subjects, tasks and procedures are found by
+name. The tree carries its alias table and migration map in `.msw/aliases.yaml` and
+`.msw/map.yaml`; a run from `-f` files alone names the alias table as one of them
+(`-f <tree>/.msw/aliases.yaml`). A v2 config tree is refused by every command except
+the migrate tools: `v2 config tree: run msw config migrate`. A file a config file
+references (a camera config) is found relative to the file that names it; a
+reference that is not found names the path looked for.
+
+**Host.** Paths, service endpoints and secrets come from the host file
+(`MSW_MACHINE_CONFIG`, else `~/.msw-machine.yaml`); `--host-set KEY=VALUE` sets one
+for this run. `--host TYPE` attaches to a host acquisition (Open Ephys) at the host
+file's `services.<TYPE>.url`; an address in `--host` itself is refused.
+
+**Settings.** `--mode MODE` picks the task's mode (or a procedure's preset); `-ts
+KEY=VALUE` (repeatable) sets one setting above every config level, as a schema 3
+settings path with or without `settings.` (`stop.max_trials.value=200`,
+`barcode.bit_duration_s=0.03`) or as the task package names it (through the alias
+table). A value of the wrong kind, or an unknown key, is refused in one line with the
+nearest schema 3 path. `--meta KEY=VALUE ...` and `--meta-experimenter` add metadata
+to the acquisition manifest.
+
+**State.** Subject state and valve calibrations a run writes go to the tree's
+`state/` files (`--state-to DIR` elsewhere); `run.json` records where they went
+(`state_write`) and what chose it (`state_write_from`).
+
+Removed flags are refused with a one-line pointer to their replacement: `--v3`,
+`--v3-file`, `--v3-migrate`, `--task-mode`, `-m`, `-b`/`--port-bpod`,
+`-p`/`--port-pulsepal`, `--port-scale`, `--port-stage`, `-ct`/`--config-file-task`,
+`-cc`/`--config-file-camera`.
 
 **One session per setup.** `msw run` holds `~/.murineshiftwork/locks/<setup>.lock`
 (YAML: `pid`, `host`, `started_at`, `setup`, `session_container`) from before the
@@ -31,7 +61,8 @@ takes the lock. A simulated run takes the lock too and refuses a live one, but
 leaves a dead session's lock in place (it resolves no cameras to reset) and runs
 without one.
 
-**`--simulate`** opens no hardware: every device the task requires
+**`--simulate`** opens no hardware, the sound device included (cues are not
+played): every device the task requires
 (`required_devices`) is a stand-in, also one the setup lacks; no camera group
 starts and `CameraSession` refuses real camera backends; a `Stimulation` that
 connects its own PulsePal gets a `SimPulsePal`. A task that asks for video gets a
@@ -68,8 +99,12 @@ never exits `130`.
 ## Checking the cameras of a setup
 
 ```sh
-msw cameras check (<setup> | --setup <setup>) [--task <task>] [--json]
+msw cameras check (<setup> | --setup <setup>) [--task <task> [-s <subject>]]
+        [-cd DIR] [-f FILE ...] [--host-set KEY=VALUE ...] [--json]
 ```
+
+The config is read as `msw run` reads it; with `--task` the groups come from the
+run that task would resolve for the subject (default `_test_subject`).
 
 Loads, configures and preflights the setup's camera groups through their backends and
 never records; no Bpod or other device is needed. Without `--task` every group is checked;
@@ -86,6 +121,8 @@ executable).
 
 Three commands for checking a rig PC (Windows or Linux) without starting a run. Each
 prints a table, or JSON with `--json`, and has the exit codes listed below it.
+`msw config validate` and `msw doctor` read v2 setup and subject files only: on a
+schema 3 tree they say `not available for schema 3 yet`.
 
 ### `msw config validate`
 
@@ -114,7 +151,7 @@ Use: on the machine that holds the configs, before a sign-off, and per rig with
 ### `msw cameras reset`
 
 ```sh
-msw cameras reset --setup <setup> [--json]
+msw cameras reset --setup <setup> [-cd DIR] [-f FILE ...] [--json]
 ```
 
 Ends recordings that a dead session left running on camera units (an RCE Pi keeps

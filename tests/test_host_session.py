@@ -85,10 +85,10 @@ class _AttachingHostSession(_FakeHostSession):
         )
 
 
-def _resolve(args):
+def _resolve(args, schema3=False):
     from murineshiftwork.cli.evaluate import _resolve_host_session
 
-    _resolve_host_session(args)
+    _resolve_host_session(args, schema3=schema3)
     return args
 
 
@@ -193,7 +193,7 @@ def test_a_schema_3_run_never_takes_the_v2_machine_config_url(oe_host, monkeypat
         lambda: "oe-machine.example",
     )
     with pytest.raises(RuntimeError, match="services.openephys.url in the host file"):
-        _resolve({"host_flag": "openephys", "subject": "m1", "config_v3": "tree"})
+        _resolve({"host_flag": "openephys", "subject": "m1"}, schema3=True)
     assert _OEHost.made == []
 
 
@@ -206,8 +206,8 @@ def test_a_schema_3_run_takes_the_bound_service_url(oe_host, caplog):
                 "host_flag": "openephys",
                 "setup_config": setup,
                 "subject": "m1",
-                "config_v3": "tree",
-            }
+            },
+            schema3=True,
         )
     assert _OEHost.made == [{"url": "oe-host.example", "require_recording": True}]
     assert "from host services.openephys.url" in caplog.text

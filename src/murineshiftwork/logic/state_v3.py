@@ -23,7 +23,7 @@ What applying did (applied, conflicts, not applied) goes into the session YAML's
 Tasks keep calling the v2 functions (``save_subject_task_state``,
 ``load_subject_config``, ``update_valve_calibration``). While a recorder is active
 in the process (one run per process), those functions hand their call to it instead
-of touching files, so a task needs no change to run under ``--v3``:
+of touching files, so a task needs no change to run from a schema 3 config:
 
 - **Subject state.** ``save_subject_task_state(.., task, {key: value})`` becomes a
   ``merge`` at ``/state/tasks/<task>/<key>``, with the value the run started from as

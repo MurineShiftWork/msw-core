@@ -4,7 +4,7 @@ Priority chain (lowest → highest):
   1. bundled task.yaml default:
   2. config_dir overlay task.yaml default:
   3. setup YAML task_overrides (per rig, e.g. record_video only where cameras exist)
-  4. CLI --task-mode (named preset from the task.yaml mode: section)
+  4. CLI --mode (named preset from the task.yaml mode: section)
   5. subject YAML task_overrides
   6. CLI -ts KEY=VALUE overrides (dotted keys reach nested settings: -ts a.b.c=1)
   7. extra injections (only for keys not already present)
@@ -173,7 +173,7 @@ def resolve_task_settings(
         task_modes: dict of mode_name → override_dict (see ``merge_task_modes``).
         subject_config: SubjectConfig instance or None.
         subject_label: provenance label for the subject layer (e.g. its YAML path).
-        task_mode: the --task-mode given for this run (empty string = no mode).
+        task_mode: the --mode given for this run (empty string = no mode).
         cli_overrides: list of 'KEY=VALUE' strings from -ts.
         extra_injections: keys injected only if not already present in the resolved dict.
         setup_config: SetupConfig instance or None; its ``task_overrides[task_name]`` is
@@ -198,7 +198,7 @@ def resolve_task_settings(
         raise StickyTaskModeError(
             f"{subject_label}: task_overrides.{task_name}.task_mode = "
             f"{subject_patch['task_mode']!r} is no longer supported. Modes are chosen per run "
-            f"with --task-mode; remove the key from the subject config (the sequence task's "
+            f"with --mode; remove the key from the subject config (the sequence task's "
             f"`python -m murineshiftwork.tasks.sequence.migrate <config_dir>` does this for you)."
         )
 

@@ -89,12 +89,6 @@ def test_calibration_times_lose_their_zone_as_v2_wrote_them() -> None:
     assert run_v3._v2_time(None) == ""
 
 
-def test_a_missing_migrate_dir_is_named(tmp_path) -> None:
-    (tmp_path / "setups").mkdir()
-    with pytest.raises(run_v3.RunV3Error, match="map.yaml not found"):
-        run_v3.V3Config(tmp_path, tmp_path / "migrate")
-
-
 def _args(*extra: str) -> dict:
     return parse_args(
         [
@@ -105,23 +99,23 @@ def _args(*extra: str) -> dict:
             "_test_subject",
             "--setup",
             "setup-a",
-            "--v3",
+            "-cd",
             "tree",
-            "--v3-migrate",
-            "migrate",
             *extra,
         ]
     )
 
 
-def test_the_cli_takes_the_tree_migrate_dir_and_extra_files() -> None:
-    args = _args("--v3-file", "a.yaml", "--v3-file", "b.yaml")
-    assert (args["config_v3"], args["v3_migrate"], args["v3_files"]) == (
-        "tree",
-        "migrate",
-        ["a.yaml", "b.yaml"],
-    )
+def test_the_cli_takes_the_tree_and_the_runs_files() -> None:
+    args = _args("-f", "a.yaml", "--file", "b.yaml")
+    assert (args["config_dir"], args["files"]) == ("tree", ["a.yaml", "b.yaml"])
     check_v3_args(args)
+
+
+def test_the_mode_and_the_metadata_have_one_flag_each() -> None:
+    args = _args("--mode", "probe", "--meta", "a=1", "b=2", "--meta", "c=3")
+    assert args["task_mode"] == "probe"
+    assert args["metadata_list"] == ["a=1", "b=2", "c=3"]
 
 
 def test_every_ts_flag_is_kept() -> None:
@@ -138,6 +132,35 @@ def test_the_cli_takes_host_values_for_one_run() -> None:
 
 
 @pytest.mark.parametrize(
+    "flag",
+    [
+        "--v3",
+        "--v3-file",
+        "--v3-migrate",
+        "--task-mode",
+        "-m",
+        "-b",
+        "-p",
+        "--port-scale",
+        "--port-stage",
+        "-ct",
+        "-cc",
+    ],
+)
+def test_a_removed_run_flag_names_what_replaces_it(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from murineshiftwork.cli import run_cli
+
+    with pytest.raises(SystemExit) as stop:
+        run_cli(["run", "-t", "task-a", "--setup", "s", flag, "x"])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err.strip()
+    assert err.startswith(f"msw run: {flag} was removed; ")
+    assert len(err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
     ("value", "message"),
     [
         ("services.labwatch.token=abc", "secrets are never given on the command line"),
@@ -151,16 +174,21 @@ def test_a_bad_host_value_is_refused_before_the_run(value: str, message: str) ->
         check_v3_args(_args("--host-set", value))
 
 
-@pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        ({"setup": ""}, "--setup is required"),
-        ({"v3_migrate": ""}, "--v3-migrate is required"),
-    ],
-)
-def test_what_v3_does_not_take_is_refused(change: dict, message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        check_v3_args({**_args(), **change})
+def test_an_address_in_host_is_refused_for_the_host_file() -> None:
+    from murineshiftwork.cli.evaluate import V3ArgsError
+
+    check_v3_args(_args("--host", "openephys"))
+    with pytest.raises(V3ArgsError) as info:
+        check_v3_args(_args("--host", "openephys:oe.example:37497"))
+    assert str(info.value) == (
+        "--host openephys:URL is not taken: give --host openephys and "
+        "--host-set services.openephys.url=URL"
+    )
+
+
+def test_a_run_needs_a_setup() -> None:
+    with pytest.raises(ValueError, match="--setup is required"):
+        check_v3_args({**_args(), "setup": ""})
 
 
 @pytest.mark.parametrize(
@@ -170,35 +198,6 @@ def test_what_v3_does_not_take_is_refused(change: dict, message: str) -> None:
 )
 def test_real_subjects_and_calibration_tasks_run(change: dict) -> None:
     check_v3_args({**_args(), **change})  # state goes through state updates
-
-
-@pytest.mark.parametrize(
-    ("argv", "message"),
-    [
-        (["--v3", ""], "--v3 needs the schema 3 config tree"),
-        (["--v3-migrate", "m"], "--v3-migrate without --v3 or --v3-file"),
-        (["--host-set", "paths.data=/d"], "--host-set without --v3"),
-        (["--state-to", "return"], "--state-to without --v3"),
-    ],
-)
-def test_v3_options_without_a_tree_are_refused(argv: list[str], message: str) -> None:
-    from murineshiftwork.cli import _check_v3_options
-    from murineshiftwork.cli.evaluate import V3ArgsError
-
-    args = parse_args(["run", "-t", "task-a", "-s", "_test_subject", *argv])
-    with pytest.raises(V3ArgsError, match=message):
-        _check_v3_options(args)
-
-
-def test_run_files_alone_are_a_schema_3_run_without_a_tree() -> None:
-    from murineshiftwork.cli import _check_v3_options
-
-    args = parse_args(
-        ["run", "-t", "task-a", "-s", "_test_subject", "--v3-file", "f.yaml"]
-    )
-    _check_v3_options(args)
-    assert args["config_v3"] == ""
-    assert args["v3_files"] == ["f.yaml"]
 
 
 @pytest.mark.parametrize(
@@ -220,25 +219,12 @@ def test_state_cannot_go_to_a_tree_the_run_has_not() -> None:
         run_v3.state_write_target(has_tree=False, cli="tree")
 
 
-def test_a_config_needs_a_tree_or_files(tmp_path) -> None:
-    with pytest.raises(run_v3.RunV3Error, match="give a config tree"):
-        run_v3.V3Config(None, tmp_path)
+def test_a_config_needs_a_tree_or_files() -> None:
+    with pytest.raises(run_v3.RunV3Error, match="give the config tree"):
+        run_v3.V3Config(None)
 
 
-def test_the_migrate_dir_may_come_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from murineshiftwork.cli import _check_v3_options
-
-    monkeypatch.setenv("MSW_V3_MIGRATE", "from-env")
-    args = parse_args(["run", "-t", "task-a", "-s", "_test_subject", "--setup", "s"])
-    _check_v3_options(args)  # a v2 run is not refused because the variable is set
-    v3 = {**_args(), "v3_migrate": None}
-    check_v3_args(v3)
-    assert v3["v3_migrate"] == "from-env"
-
-
-def test_a_refused_v3_run_prints_the_reason_not_a_traceback(
+def test_a_refused_run_prints_the_reason_not_a_traceback(
     tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
     from murineshiftwork.cli import run_cli
@@ -253,9 +239,7 @@ def test_a_refused_v3_run_prints_the_reason_not_a_traceback(
                 "_test_subject",
                 "--setup",
                 "s",
-                "--v3",
-                str(tmp_path),
-                "--v3-migrate",
+                "-cd",
                 str(tmp_path),
             ]
         )
@@ -268,13 +252,14 @@ def test_a_refused_v3_run_prints_the_reason_not_a_traceback(
 
 def test_a_missing_tree_or_extra_file_is_named(tmp_path) -> None:
     with pytest.raises(run_v3.RunV3Error, match="not a schema 3 config tree"):
-        run_v3.V3Config(tmp_path / "missing", tmp_path)
+        run_v3.V3Config(tmp_path / "missing")
     (tmp_path / "setups").mkdir()
-    with pytest.raises(run_v3.RunV3Error, match=r"x\.yaml not found \(--v3-file\)"):
-        run_v3.V3Config(tmp_path, tmp_path, extra_files=[tmp_path / "x.yaml"])
+    with pytest.raises(run_v3.RunV3Error, match=r"-f .*x\.yaml: file not found"):
+        run_v3.V3Config(tmp_path, extra_files=[tmp_path / "x.yaml"])
 
 
-# -ts under --v3: run-level overrides through the alias table
+# -ts: run-level overrides through the alias table
+
 
 _TABLE = {
     "common": {
@@ -319,7 +304,7 @@ def test_ts_on_a_procedure_sets_the_procedure() -> None:
 @pytest.mark.parametrize(
     ("item", "message"),
     [
-        ("FIT_MODEL=linear", "FIT_MODEL: no alias for t"),
+        ("FIT_MODEL=linear", "FIT_MODEL: no alias for t; no close match"),
         ("config_dir=/x", "config_dir: derived at bind from host.paths.config"),
         ("calibration_file_stage=x", "calibration_file_stage: not carried"),
         ("required_devices=[bpod]", "required_devices: task metadata"),
@@ -328,7 +313,7 @@ def test_ts_on_a_procedure_sets_the_procedure() -> None:
 def test_ts_keys_with_no_schema3_setting_are_refused(item: str, message: str) -> None:
     from murineshiftwork.logic.run_v3 import RunV3Error
 
-    with pytest.raises(RunV3Error, match=f"-ts refused under --v3: {message}"):
+    with pytest.raises(RunV3Error, match=f"-ts refused: {message}"):
         _overrides("t", item)
 
 
@@ -388,23 +373,6 @@ def test_a_ts_set_naming_a_level_is_refused() -> None:
     combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
     with pytest.raises(ConfigError, match="names no level"):
         run_v3.task_settings_request(_bridge(), combo, ["setup:barcode.bits=20"])
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        ["-b", "/dev/ttyACM9"],
-        ["-p", "/dev/ttyACM9"],
-        ["--port-scale", "x"],
-        ["--port-stage", "x"],
-        ["-cd", "/elsewhere"],
-        ["-ct", "other.yaml"],
-        ["-cc", "other.config"],
-    ],
-)
-def test_flags_the_tree_and_host_file_replace_are_refused(flags: list[str]) -> None:
-    with pytest.raises(ValueError, match=f"{flags[0]} not taken with --v3"):
-        check_v3_args(_args(*flags))
 
 
 def test_the_session_records_where_its_data_went() -> None:
@@ -507,8 +475,8 @@ def test_task_settings_the_table_cannot_carry_are_refused() -> None:
     with pytest.raises(RunV3Error) as info:
         _refuse_unmapped(AliasTable(_TABLE), "t", run)
     assert str(info.value) == (
-        "settings refused under --v3 (the task would not see them): "
-        "settings.tasks.t.n_max_trial (setups/s.yaml:7): no alias for t; "
+        "settings refused (the task would not see them): "
+        "settings.tasks.t.n_max_trial (setups/s.yaml:7): t has no such setting; "
         "nearest: n_max_trials"
     )
 
@@ -547,7 +515,7 @@ def test_procedure_settings_the_table_cannot_carry_are_refused() -> None:
 
     run = _run_with({"procedures": {"flush": {"N_FLUSH_CYCLES": 3, "N_FLUSH": 1}}})
     assert unmapped_settings(AliasTable(_TABLE), "flush", run) == [
-        "settings.procedures.flush.N_FLUSH (?): no alias for flush; "
+        "settings.procedures.flush.N_FLUSH (?): flush has no such setting; "
         "nearest: N_FLUSH_CYCLES"
     ]
 
@@ -632,3 +600,98 @@ def test_the_start_summary_names_state_and_each_essential_override() -> None:
     )
     block = config_block(prepared, "b")
     assert (block["state_write"], block["overrides"]) == ("return", 1)
+
+
+def test_ts_takes_a_path_from_the_settings_root() -> None:
+    v2, schema3 = run_v3.split_task_settings(
+        AliasTable(_TABLE),
+        "t",
+        ["settings.barcode.bits=20", "settings.tasks.t.x=1", "settings.n_max_trials=5"],
+    )
+    assert v2 == ["n_max_trials=5"]
+    assert schema3 == ["barcode.bits=20", "tasks.t.x=1"]
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    request = run_v3.task_settings_request(
+        _bridge(), combo, ["settings.barcode.bits=20"]
+    )
+    assert request.overrides == {"barcode": {"bits": 20}}
+    assert list(request.sets) == ["settings.barcode.bits=20"]  # as given
+
+
+def test_a_typo_in_a_schema_3_path_is_hinted_with_a_schema_3_path() -> None:
+    from murineshiftwork.logic.run_v3 import unmapped_settings
+
+    run = _run_with({"tasks": {"t": {"barcod": {"bit_duration_s": 0.03}}}})
+    [line] = unmapped_settings(AliasTable(_TABLE), "t", run)
+    assert line.endswith("nearest: barcode.bit_duration_s")
+    run = _run_with({"tasks": {"t": {"stop": {"max_trialz": {"value": 3}}}}})
+    [line] = unmapped_settings(AliasTable(_TABLE), "t", run)
+    assert line.endswith("nearest: stop.max_trials.value")
+    run = _run_with({"tasks": {"t": {"zzz_qqq": 1}}})
+    [line] = unmapped_settings(AliasTable(_TABLE), "t", run)
+    assert line.endswith("no close match")
+    run = _run_with({"tasks": {"t": {"max_trials": {"value": 3}}}})
+    [line] = unmapped_settings(AliasTable(_TABLE), "t", run)
+    assert line.endswith("nearest: stop.max_trials.value")
+
+
+def _typed_bridge(settings: dict, procedure: bool = False) -> Any:
+    bridge = _bridge()
+    bridge.packages = {
+        "flush" if procedure else "t": SimpleNamespace(settings=settings)
+    }
+    return bridge
+
+
+@pytest.mark.parametrize(
+    ("value", "kind"),
+    [("abc", "a number"), (True, "a number"), ([1], "a number")],
+)
+def test_a_ts_value_of_the_wrong_kind_is_refused(value: Any, kind: str) -> None:
+    bridge = _typed_bridge({"tasks": {"t": {"stop": {"max_trials": {"value": 200}}}}})
+    request = SimpleNamespace(
+        overrides={"tasks": {"t": {"stop": {"max_trials": {"value": value}}}}}
+    )
+    with pytest.raises(run_v3.RunV3Error) as info:
+        run_v3.check_set_types(bridge, "t", request)
+    message = str(info.value)
+    assert message.startswith("-ts settings.tasks.t.stop.max_trials.value=")
+    assert f"{kind} expected (the task's default is 200)" in message
+    assert "\n" not in message
+
+
+def test_a_ts_value_of_the_right_kind_passes() -> None:
+    bridge = _typed_bridge(
+        {"barcode": {"bit_duration_s": 0.05, "on": True}, "tasks": {"t": {"n": 1}}}
+    )
+    request = SimpleNamespace(
+        overrides={
+            "barcode": {"bit_duration_s": 3, "on": False},
+            "tasks": {"t": {"n": 2.5, "new_key": "x"}},
+        }
+    )
+    run_v3.check_set_types(bridge, "t", request)
+
+
+def test_a_procedure_ts_value_is_checked_against_its_flat_default() -> None:
+    bridge = _typed_bridge({"N_FLUSH_CYCLES": 3}, procedure=True)
+    request = SimpleNamespace(
+        overrides={"procedures": {"flush": {"N_FLUSH_CYCLES": "x"}}}
+    )
+    with pytest.raises(run_v3.RunV3Error, match="a number expected"):
+        run_v3.check_set_types(bridge, "flush", request)
+
+
+def test_a_ts_value_that_cannot_be_converted_is_refused() -> None:
+    with pytest.raises(run_v3.RunV3Error, match="cannot be converted"):
+        _overrides("t", "barcode_bit_duration_ms=abc")
+
+
+def test_the_run_tree_is_the_config_path_of_the_run(tmp_path) -> None:
+    bound = SimpleNamespace(paths={"config": "/host/tree", "data": "/d"})
+    assert run_v3._host_paths(bound, tmp_path) == {
+        "config": str(tmp_path),
+        "data": "/d",
+    }
+    assert run_v3._host_paths(bound, None)["config"] == "/host/tree"
+    assert run_v3._host_paths(SimpleNamespace(paths={}), None) == {"config": ""}

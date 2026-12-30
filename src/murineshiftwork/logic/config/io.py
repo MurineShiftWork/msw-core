@@ -93,15 +93,17 @@ def refuse_v2_writer(config_dir: str | Path) -> None:
     """Refuse a command that writes v2 files into a schema 3 tree."""
     if is_schema3_tree(config_dir):
         raise Schema3TreeError(
-            f"{config_dir} is a schema 3 config tree; this command writes v2 files. "
-            "Use the schema 3 tools (msw config ... --v3)"
+            f"{config_dir} is a schema 3 config tree; this command writes v2 files: "
+            "not available for schema 3 yet"
         )
 
 
 def refuse_v2_reader(config_dir: str | Path) -> None:
     """Refuse a command that reads v2 files only, on a schema 3 tree."""
     if is_schema3_tree(config_dir):
-        raise Schema3TreeError(f"{config_dir} is a schema 3 config tree: use --v3")
+        raise Schema3TreeError(
+            f"{config_dir} is a schema 3 config tree: not available for schema 3 yet"
+        )
 
 
 def _refuse_schema3_tree(config_dir: str | Path) -> None:

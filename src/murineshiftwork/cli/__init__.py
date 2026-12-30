@@ -1,7 +1,7 @@
 import logging
 import sys
 
-from murineshiftwork.cli.evaluate import evaluate_args
+from murineshiftwork.cli.evaluate import evaluate_args_v3
 from murineshiftwork.cli.parser import parse_args
 from murineshiftwork.hardware.bpod import BpodConnectionError, patch_user_settings
 from murineshiftwork.logic.log import patch_logging_levels
@@ -33,6 +33,7 @@ def run_cli(*args):
     if len(args) <= 1:
         args = args + ["-h"]
 
+    _refuse_removed_run_flags(args)
     args_dict = parse_args(args=args)
     try:
         exit_code = _dispatch(args_dict)
@@ -42,7 +43,11 @@ def run_cli(*args):
         verb = _expected_failure(args_dict, exc)
         if verb:
             command = args_dict.get("command", "")
-            logging.error("msw %s %s: %s", command, verb, _failure_message(exc))
+            message = f"msw {command} {verb}: {_failure_message(exc)}"
+            if _logging_set_up():
+                logging.error(message)
+            else:  # refused before the command set up its logging: no "ERROR:root:"
+                print(message, file=sys.stderr)
             # the traceback still reaches the central log file (debug), not the console
             logging.debug("msw %s %s", command, verb, exc_info=exc)
             sys.exit(1)
@@ -56,51 +61,56 @@ def run_cli(*args):
         sys.exit(exit_code)
 
 
-def _check_v3_options(args_dict: dict) -> None:
-    """``--v3`` names a tree; ``--v3-file`` alone runs from the files, without a
-    tree (``config_v3`` becomes ``""``); the other schema 3 options need one of them.
-    """
-    from murineshiftwork.cli.evaluate import V3ArgsError
+def _logging_set_up() -> bool:
+    """Whether the root logger has a handler other than logging's own default one (which
+    the first module-level logging call installs, printing ``LEVEL:root:``)."""
+    return any(
+        not (
+            type(h) is logging.StreamHandler
+            and h.formatter is not None
+            and h.formatter._fmt == logging.BASIC_FORMAT
+        )
+        for h in logging.getLogger().handlers
+    )
 
-    tree = args_dict.get("config_v3")
-    if tree is not None and not str(tree).strip():
-        raise V3ArgsError("--v3 needs the schema 3 config tree (got an empty value)")
-    if tree is None and args_dict.get("v3_files"):
-        args_dict["config_v3"] = ""  # a schema 3 run, from its files alone
+
+def _refuse_removed_run_flags(args: list) -> None:
+    """``msw run`` with a flag the final command line dropped: one line naming what
+    replaces it (exit 2, as argparse for an unknown option)."""
+    from murineshiftwork.cli.parser import REMOVED_RUN_FLAGS
+
+    words = [str(a) for a in args]
+    if not words or words[0] != "run":
         return
-    if tree is None:
-        given = [
-            option
-            for option, key in (
-                ("--v3-migrate", "v3_migrate"),
-                ("--host-set", "host_set"),
-                ("--state-to", "state_to"),
+    for word in words[1:]:
+        flag = word.split("=", 1)[0]
+        if flag in REMOVED_RUN_FLAGS:
+            print(
+                f"msw run: {flag} was removed; {REMOVED_RUN_FLAGS[flag]}",
+                file=sys.stderr,
             )
-            if args_dict.get(key)
-        ]
-        if given:
-            raise V3ArgsError(
-                f"{', '.join(given)} without --v3 or --v3-file: nothing was run"
-            )
+            sys.exit(2)
 
 
 def _refusals() -> tuple[type[BaseException], ...]:
-    """Errors that refuse a ``--v3`` run with a message; no traceback is printed."""
+    """Errors that refuse a run with a message; no traceback is printed."""
     from murineshiftwork.config.errors import ConfigError
 
     from murineshiftwork.cli.evaluate import V3ArgsError
     from murineshiftwork.logic.bind import BindError
+    from murineshiftwork.logic.config_source import ConfigSourceError
     from murineshiftwork.logic.run_v3 import RunV3Error
 
-    return (V3ArgsError, ConfigError, BindError, RunV3Error)
+    return (V3ArgsError, ConfigError, BindError, RunV3Error, ConfigSourceError)
 
 
 def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     """``refused`` or ``aborted`` for an expected failure, printed as one line
     without a traceback; None for any other error.
 
-    Refused, before anything ran: the schema 3 refusals of a ``--v3`` run, a v2
-    command pointed at a schema 3 tree, a run a task refuses (``RunRefusedError``),
+    Refused, before anything ran: the config refusals of a run, a command pointed
+    at a v2 tree or at a schema 3 tree it has no path for, a run a task refuses
+    (``RunRefusedError``),
     a setup in use (``SessionLockError``), a subject config with a sticky task mode,
     and a camera failing preflight under the ``raise`` policy (any run).
 
@@ -112,6 +122,7 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     from murineshiftwork.cli.evaluate import V3ArgsError
     from murineshiftwork.hardware.camera.session import CameraStartError
     from murineshiftwork.logic.config.io import Schema3TreeError
+    from murineshiftwork.logic.config_source import ConfigSourceError
     from murineshiftwork.logic.errors import RunRefusedError
     from murineshiftwork.logic.session_lock import SessionLockError
     from murineshiftwork.logic.task_settings import StickyTaskModeError
@@ -122,6 +133,7 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
         return "aborted"
     refused = (
         V3ArgsError,
+        ConfigSourceError,
         Schema3TreeError,
         RunRefusedError,
         SessionLockError,
@@ -129,8 +141,8 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     )
     if isinstance(exc, refused):
         return "refused"
-    v3 = args_dict.get("command") == "run" and args_dict.get("config_v3") is not None
-    return "refused" if v3 and isinstance(exc, _refusals()) else None
+    run = args_dict.get("command") == "run"
+    return "refused" if run and isinstance(exc, _refusals()) else None
 
 
 def _missing_package(exc: BaseException) -> str | None:
@@ -154,22 +166,30 @@ def _failure_message(exc: BaseException) -> str:
     return str(exc).strip()
 
 
-#: v2 commands that write config files, by command and subcommand (None: all)
-_V2_WRITERS: dict[str, frozenset[str] | None] = {
+#: commands that read or write the v2 config layout only, by command and
+#: subcommand (None: all): refused on a v2 tree (run msw config migrate) and on a
+#: schema 3 tree (not available for schema 3 yet). The migrate tools (config
+#: migrate, equivalence, diff, edits) read both layouts and are not listed.
+_V2_ONLY: dict[str, frozenset[str] | None] = {
     "init": None,
-    "setup": frozenset({"create", "rename"}),
-    "subject": frozenset({"add", "rename", "remove"}),
-    "config": frozenset({"upgrade", "migrate-subjects"}),
-    "tasks": frozenset({"init-configs"}),
-    "configs": frozenset({"archive"}),
-}
-#: v2 commands that read the v2 layout only (``run`` without ``--v3``)
-_V2_READERS: dict[str, frozenset[str] | None] = {
-    "run": None,
-    "config": frozenset({"validate", "show"}),
-    "doctor": None,
+    "setup": None,
+    "subject": None,
+    "calibration": None,
     "action": None,
-    "calibration": frozenset({"plot"}),
+    "doctor": None,
+    "config": frozenset({"show", "upgrade", "migrate-subjects", "validate"}),
+    "configs": None,
+    "tasks": frozenset({"list", "modes", "init-configs"}),
+}
+#: of those, the commands that also work without any config dir (installed
+#: packages only)
+_WITHOUT_CONFIG: dict[str, frozenset[str] | None] = {
+    "tasks": frozenset({"list", "modes"}),
+}
+#: commands that take the schema 3 config (``-cd``, the host file, ``-f``)
+_SCHEMA3: dict[str, frozenset[str] | None] = {
+    "run": None,
+    "cameras": frozenset({"check", "reset"}),
 }
 
 
@@ -183,49 +203,59 @@ def _named(table: dict[str, frozenset[str] | None], args_dict: dict) -> bool:
     return subs is None or sub in subs
 
 
-def _check_v2_tree(args_dict: dict) -> None:
-    """Refuse a v2 command on a schema 3 tree, before it reads or writes anything.
-
-    Raises:
-        Schema3TreeError: one line naming the tree.
-    """
-    from murineshiftwork.logic.config.io import refuse_v2_reader, refuse_v2_writer
+def _config_dir(args_dict: dict) -> str:
+    """The config dir a command points at: ``-cd`` (``init``: its argument), else
+    the host file's ``paths.config``, else the v2 lookup (``MSW_CONFIG_DIR``, the v2
+    machine config), so a v2 rig is told to migrate."""
+    from murineshiftwork.logic.config_source import host_config_dir
     from murineshiftwork.logic.machine_config import resolve_config_dir
 
-    if args_dict.get("command") == "run" and args_dict.get("config_v3") is not None:
+    given = str(args_dict.get("config_dir") or "")
+    if given or args_dict.get("command") == "init":
+        return given
+    return host_config_dir() or resolve_config_dir(cli_override="")
+
+
+def _check_config_tree(args_dict: dict) -> None:
+    """Refuse, before anything is read or written: a v2 tree, for every command but
+    the migrate tools; a schema 3 tree, or no tree, for a command without a schema 3
+    path.
+
+    Raises:
+        V2TreeError: one line, ``v2 config tree: run msw config migrate``.
+        Schema3TreeError: one line, ``not available for schema 3 yet``.
+    """
+    from murineshiftwork.logic.config.io import Schema3TreeError
+    from murineshiftwork.logic.config_source import NOT_YET, V2TreeError, is_v2_tree
+
+    schema3 = _named(_SCHEMA3, args_dict)
+    v2_only = _named(_V2_ONLY, args_dict)
+    if not schema3 and not v2_only:
         return
-    writer = _named(_V2_WRITERS, args_dict)
-    if not writer and not _named(_V2_READERS, args_dict):
+    config_dir = _config_dir(args_dict)
+    if config_dir and is_v2_tree(config_dir):
+        raise V2TreeError(config_dir)
+    if schema3:
+        return  # the command reads the schema 3 config (logic/config_source.py)
+    if not config_dir and _named(_WITHOUT_CONFIG, args_dict):
         return
-    if args_dict.get("command") == "init":
-        config_dir = str(args_dict.get("config_dir") or "")
-    else:
-        config_dir = resolve_config_dir(cli_override=args_dict.get("config_dir") or "")
-    if not config_dir:
-        return
-    if writer:
-        refuse_v2_writer(config_dir)
-    else:
-        refuse_v2_reader(config_dir)
+    sub = args_dict.get("subcommand")
+    if args_dict.get("command") == "calibration":
+        sub = args_dict.get("action")  # calibration names its subcommand action
+    command = " ".join(str(p) for p in (args_dict.get("command"), sub) if p)
+    raise Schema3TreeError(f"msw {command}: {NOT_YET}")
 
 
 def _dispatch(args_dict: dict) -> int:
     """Evaluate run arguments (``run`` only), then call the command."""
-    if args_dict.get("command") == "run":
-        _check_v3_options(args_dict)
-    _check_v2_tree(args_dict)
+    _check_config_tree(args_dict)
     # Only `run` needs the hardware/subject/task context built by evaluate_args.
     # All other commands - built-ins (init, setup, ...) and plugin subcommands
     # registered via the msw.cli entry-point group (e.g. `oe`) - dispatch
     # directly, so they must not be forced through run-task arg evaluation.
     if args_dict.get("command") == "run":
         _print_run_banner()
-        if args_dict.get("config_v3") is not None:
-            from murineshiftwork.cli.evaluate import evaluate_args_v3
-
-            args_dict = evaluate_args_v3(args_dict)
-        else:
-            args_dict = evaluate_args(args_dict=args_dict)
+        args_dict = evaluate_args_v3(args_dict)
         if "exit_flag" in args_dict:
             return 0
 

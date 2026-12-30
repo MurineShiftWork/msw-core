@@ -99,7 +99,7 @@ def test_non_run_command_bypasses_evaluate_args(monkeypatch):
         raise AssertionError("evaluate_args should not be called for non-run command")
 
     monkeypatch.setattr(cli_mod, "parse_args", _fake_parse_args)
-    monkeypatch.setattr(cli_mod, "evaluate_args", _boom)
+    monkeypatch.setattr(cli_mod, "evaluate_args_v3", _boom)
     cli_mod.run_cli(["oe", "status"])
     assert called.get("ok") is True
 

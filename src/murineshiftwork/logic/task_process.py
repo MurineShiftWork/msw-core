@@ -129,15 +129,15 @@ def _scoring_metric_of(task_settings: dict) -> str | None:
 
 
 def _acquisition_metadata(cli_metadata: dict | None, framework: dict) -> dict:
-    """The acquisition manifest's ``metadata`` block: ``-m KEY=VALUE`` keys plus framework blocks.
+    """The acquisition manifest's ``metadata`` block: ``--meta KEY=VALUE`` keys plus framework blocks.
 
     CLI keys are free-form. The framework blocks (``task``, ``reward``) are written by MSW and win
-    on a name clash, with a warning, so ``-m task=...`` cannot replace the task identity.
+    on a name clash, with a warning, so ``--meta task=...`` cannot replace the task identity.
     """
     merged = dict(cli_metadata or {})
     for key in framework.keys() & merged.keys():
         logging.warning(
-            "metadata key %r is reserved; ignoring -m %s=%s", key, key, merged[key]
+            "metadata key %r is reserved; ignoring --meta %s=%s", key, key, merged[key]
         )
     merged.update(framework)
     return merged

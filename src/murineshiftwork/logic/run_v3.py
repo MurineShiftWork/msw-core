@@ -6,12 +6,13 @@ and the runner still takes a v2 setup. Until they read a bound run directly, a s
 check proves on every baseline combination:
 
 1. **Load** the master document (``load_layered``): the config tree's files and the
-   run's ``-f`` files (``--v3-file``), or the ``-f`` files alone with no tree. Every
+   run's ``-f`` files, or the ``-f`` files alone with no tree. Every
    file is read and indexed by name; the run's arguments select the setup, subject,
    task and mode by name, whichever file defines them. ``-f`` files follow the tree
    files in command-line order: they may define any owner, override what the tree
    wrote (the replaced value is kept for provenance), hold the ``run:`` section, and
-   carry the subject's state.
+   carry the subject's state. A file a device references (a camera config) is read
+   relative to the file that names it.
 2. **Resolve** by the run's level order (``resolve_layered``) with the task package's
    level 0, modes, presets, ``requires`` and version as resolve inputs, and the host's
    machine, which must be the setup's (:class:`~.migrate.equivalence.Equivalence`).
@@ -43,7 +44,8 @@ check proves on every baseline combination:
    ``<base>.msw.bound.json`` once the acquisition folder exists, and the session
    YAML gets the ``config`` block with their hashes.
 
-The map and alias table are the config repo's (``migrate/v3``), passed by path.
+The alias table and the map ship inside the tree (``.msw/``); a run from files alone
+takes them from its ``-f`` files (:mod:`~murineshiftwork.logic.config_source`).
 """
 
 from __future__ import annotations
@@ -135,7 +137,7 @@ def _sha256(data: bytes) -> str:
 
 
 def _file_ref(path: Path) -> Any:
-    """A ``--v3-file`` as the request records it: as given, with its hash."""
+    """An ``-f`` file as the request records it: as given, with its hash."""
     from murineshiftwork.config.request import FileRef
 
     return FileRef(path=str(path), sha256=_sha256(path.read_bytes()))
@@ -225,7 +227,7 @@ def state_write_target(
         raise RunV3Error(f"state_write {target!r}: one of {list(STATE_WRITE)}")
     if target == "tree" and not has_tree:
         raise RunV3Error(
-            f"state_write tree ({why}) needs a config tree (--v3 ROOT) to write "
+            f"state_write tree ({why}) needs a config tree (-cd DIR) to write "
             "state into; this run has none (use --state-to return)"
         )
     return target, why
@@ -237,17 +239,24 @@ class V3Config:
     Args:
         root: the schema 3 config tree; ``None`` (or ``""``) for a run from
             ``extra_files`` alone.
-        migrate_dir: directory holding ``map.yaml`` and ``aliases.yaml``.
-        extra_files: the run's ``-f`` files, loaded after the tree, in order.
+        extra_files: the run's ``-f`` config files, loaded after the tree, in order.
         task_dirs: extra directories of ``<task>/task.yaml`` (before installed ones).
+        aliases: the alias table file; ``None`` for none (a config check that
+            translates no task).
+        map_file: the migration map file; ``None`` for none.
+
+    :func:`~murineshiftwork.logic.config_source.config_source` finds the tree, the
+    files, the alias table and the map from a command's arguments.
     """
 
     def __init__(
         self,
         root: str | Path | None,
-        migrate_dir: str | Path,
         extra_files: Sequence[str | Path] = (),
         task_dirs: Sequence[str | Path] = (),
+        *,
+        aliases: str | Path | None = None,
+        map_file: str | Path | None = None,
     ) -> None:
         from murineshiftwork.config import RunSource
 
@@ -258,36 +267,45 @@ class V3Config:
             raise RunV3Error(f"{root} is not a schema 3 config tree (no setups/)")
         if tree is None and not extra_files:
             raise RunV3Error(
-                "no config: give a config tree (--v3 ROOT) or the run's files "
-                "(--v3-file)"
+                "no config: give the config tree (-cd DIR) or the run's files (-f FILE)"
             )
         for extra in extra_files:
             if not Path(extra).is_file():
-                raise RunV3Error(f"{extra} not found (--v3-file)")
-        migrate = Path(migrate_dir)
-        for name in ("map.yaml", "aliases.yaml"):
-            if not (migrate / name).is_file():
-                raise RunV3Error(f"{migrate / name} not found (--v3-migrate)")
-        texts = {n: (migrate / n).read_bytes() for n in ("map.yaml", "aliases.yaml")}
+                raise RunV3Error(f"-f {extra}: file not found")
+        texts: dict[str, bytes] = {}
+        for key, path in (("map.yaml", map_file), ("aliases.yaml", aliases)):
+            texts[key] = Path(path).read_bytes() if path else b""
         map_data = yaml.safe_load(texts["map.yaml"].decode("utf-8-sig")) or {}
-        aliases = yaml.safe_load(texts["aliases.yaml"].decode("utf-8-sig")) or {}
+        alias_data = yaml.safe_load(texts["aliases.yaml"].decode("utf-8-sig")) or {}
         self.root = tree
         self.migrate = {
-            "path": str(migrate.resolve()),
-            "map_sha256": _sha256(texts["map.yaml"]),
-            "aliases_sha256": _sha256(texts["aliases.yaml"]),
+            "aliases": str(Path(aliases).resolve()) if aliases else None,
+            "map": str(Path(map_file).resolve()) if map_file else None,
+            "map_sha256": _sha256(texts["map.yaml"]) if map_file else None,
+            "aliases_sha256": _sha256(texts["aliases.yaml"]) if aliases else None,
         }
         self.files = tuple(_file_ref(Path(p)) for p in extra_files)
+        # a file reference is read relative to the file that names it (msw-io)
         self.bridge = eq.Equivalence(
             self.root,
             map_data,
-            aliases,
+            alias_data,
             eq.find_task_dirs([Path(p) for p in task_dirs]),
             extra_files=[Path(p) for p in extra_files],
             source=tree_source(self.root) if self.root else RunSource(kind="files"),
-            reference_root=Path(extra_files[0]).parent if not self.root else None,
         )
         self.state_dirty = state_dirty(self.root) if self.root else None
+
+    @classmethod
+    def from_source(cls, source: Any, task_dirs: Sequence[str | Path] = ()) -> V3Config:
+        """The config of a :class:`~murineshiftwork.logic.config_source.ConfigSource`."""
+        return cls(
+            source.root,
+            source.files,
+            task_dirs,
+            aliases=source.aliases,
+            map_file=source.map_file,
+        )
 
     def prepare(
         self,
@@ -347,6 +365,7 @@ class V3Config:
             files=self.files,
             state_basis=state_basis,
         )
+        check_set_types(self.bridge, task, request)
         resolution = self.bridge.resolution(
             combo, request=request, machine=host.machine
         )
@@ -361,7 +380,7 @@ class V3Config:
         )
         bound = bind(run, host, simulate=simulate, now=now, host_set=host_set)
         pkg = self.bridge.packages[task]
-        host_paths = {"config": str(self.root or ""), **bound.paths}
+        host_paths = _host_paths(bound, self.root)
         view = RunView(
             task=task,
             settings=bound.settings,
@@ -439,7 +458,7 @@ class V3Config:
             uses=thaw(run.uses),
             devices=bound.devices,
             boxes=bound.boxes,
-            host_paths={"config": str(self.root or ""), **bound.paths},
+            host_paths=_host_paths(bound, self.root),
             package={},
             procedure=None,
         )
@@ -475,6 +494,15 @@ class V3Config:
         return present
 
 
+def _host_paths(bound: Any, root: Path | None) -> dict[str, str]:
+    """The bound host paths, with ``config`` the run's tree when it has one (``-cd``
+    wins over the host file's ``paths.config``)."""
+    paths = {"config": "", **bound.paths}
+    if root is not None:
+        paths["config"] = str(root)
+    return paths
+
+
 def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
     """The run's settings of ``task`` (``settings.tasks.<task>``, or its procedure's
     ``settings.procedures.<p>``) that the alias table cannot carry to the v2 task
@@ -499,18 +527,14 @@ def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
         else [task]
     )
     reaches = {t: alias_reach(table, t) for t in readers}
+    # hints name schema 3 paths, as the value was written: the task's own keys
+    # (relative to its block) and core settings paths
     known = sorted(
         {
             r.removeprefix(scope + ".")
             for reach in reaches.values()
             for r in reach
-            if r.startswith(scope + ".")
-        }
-        | {
-            k
-            for t in readers
-            for k, a in table.entries(t).items()
-            if a.status != "dropped"
+            if r.startswith(scope + ".") or r.split(".", 1)[0] in CORE_SETTINGS
         }
     )
     block: Any = thaw(run.settings) or {}
@@ -526,7 +550,7 @@ def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
         rest = dotted.removeprefix(scope + ".")
         out.append(
             f"settings.{dotted} ({_where(run.provenance, dotted)}): "
-            f"no alias for {task}{_nearest(rest, known)}"
+            f"{task} has no such setting{_nearest(rest, known)}"
         )
     return out
 
@@ -543,8 +567,7 @@ def _refuse_unmapped(table: Any, task: str, run: Any) -> None:
     problems = unmapped_settings(table, task, run)
     if problems:
         raise RunV3Error(
-            "settings refused under --v3 (the task would not see them): "
-            + "; ".join(problems)
+            "settings refused (the task would not see them): " + "; ".join(problems)
         )
 
 
@@ -564,6 +587,7 @@ def split_task_settings(
     v2: list[str] = []
     schema3: list[str] = []
     for item in items:
+        item = _without_settings_root(item)
         key = item.strip().strip("'\"").partition("=")[0].strip()
         first = key.split(".", 1)[0]
         if first in (*CORE_SETTINGS, "tasks", "procedures"):
@@ -573,6 +597,19 @@ def split_task_settings(
         else:
             schema3.append(item)
     return v2, schema3
+
+
+SETTINGS_ROOT: Final = "settings."
+"""The payload root of every settings path; ``-ts`` takes a path with or without it."""
+
+
+def _without_settings_root(item: str) -> str:
+    """``-ts settings.barcode.bits=3`` as ``barcode.bits=3``: a path written from the
+    payload root is the same settings path."""
+    text = item.strip().strip("'\"")
+    if text.startswith(SETTINGS_ROOT) and "=" in text:
+        return text[len(SETTINGS_ROOT) :]
+    return item
 
 
 def task_settings_request(
@@ -637,7 +674,12 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
         if leaf in node:
             raise RunV3Error(f"-ts {key}: overlaps another -ts key")
         node[leaf] = value
-    conv = convert_block(table, task, block)
+    try:
+        conv = convert_block(table, task, block)
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        raise RunV3Error(
+            f"-ts {', '.join(flat)}: the value cannot be converted ({exc})"
+        ) from exc
     known = sorted(k for k, a in table.entries(task).items() if a.status != "dropped")
     problems = [f"{k}: no alias for {task}{_nearest(k, known)}" for k in conv.unaliased]
     problems += [
@@ -657,7 +699,7 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
             and str(hit[0].to or "").startswith("task.")
         ]
     if problems:
-        raise RunV3Error("-ts refused under --v3: " + "; ".join(problems))
+        raise RunV3Error("-ts refused: " + "; ".join(problems))
     procedure = table.procedure(task)
     if procedure:
         return {"procedures": {procedure: conv.procedure}} if conv.procedure else {}
@@ -667,8 +709,62 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
 def _nearest(key: str, known: Sequence[str]) -> str:
     import difflib
 
-    close = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
-    return f"; nearest: {close[0]}" if close else ""
+    # a setting given without the block it sits in (reward.x for curriculum.reward.x)
+    close = [k for k in known if k.endswith("." + key)][:1]
+    close = close or difflib.get_close_matches(key, known, n=1, cutoff=0.6)
+    return f"; nearest: {close[0]}" if close else "; no close match"
+
+
+def _kind(value: Any) -> str | None:
+    """The kind of a package default a ``-ts`` value must match; None: any."""
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "a mapping"
+    return None
+
+
+def _matches(kind: str, value: Any) -> bool:
+    if kind == "true or false":
+        return isinstance(value, bool)
+    if kind == "a number":
+        return isinstance(value, int | float) and not isinstance(value, bool)
+    if kind == "a list":
+        return isinstance(value, list)
+    return isinstance(value, dict)
+
+
+def check_set_types(bridge: Any, task: str, request: Any) -> None:
+    """Refuse a run-level setting (``-ts``) whose value is not of the kind of the
+    task package's default at its path (a word where a number is expected), before
+    the task sees it.
+
+    Raises:
+        RunV3Error: one line naming the path, the value and the kind expected.
+    """
+    from murineshiftwork.config.frozen import thaw
+
+    from murineshiftwork.logic.migrate.tree import leaves
+
+    pkg = bridge.packages[task]
+    procedure = bridge.table.procedure(task)
+    defaults = (
+        {"procedures": {procedure: pkg.settings}} if procedure else pkg.settings
+    ) or {}
+    for path, value in leaves(thaw(request.overrides) or {}):
+        node: Any = defaults
+        for part in path:
+            node = node.get(part) if isinstance(node, Mapping) else None
+        kind = _kind(node)
+        if kind is not None and not _matches(kind, value):
+            raise RunV3Error(
+                f"-ts settings.{'.'.join(path)}={value!r}: {kind} expected (the "
+                f"task's default is {node!r})"
+            )
 
 
 def _hooks(blocks: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -791,6 +887,7 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
         "files": [f.model_dump(mode="json") for f in prepared.request.files],
         "migrate": prepared.migrate,
         "state_write": prepared.state_write,
+        "state_write_from": prepared.state_write_from or None,
         "state_source": prepared.state_source,
         "overrides": len(prepared.overrides),
     }
@@ -808,6 +905,7 @@ def write_records(prepared: PreparedRun, session_dir: str, basename: str) -> dic
             resolved=prepared.run,
             overrides=list(prepared.overrides),
             state_write=prepared.state_write,
+            state_write_from=prepared.state_write_from or None,
         )
     )
     record = prepared.bound.to_record(bound_at=datetime.now(UTC))

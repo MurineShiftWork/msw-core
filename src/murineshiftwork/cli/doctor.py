@@ -184,12 +184,31 @@ def check_devices(cfg: str, setup: str, setup_config: Any) -> dict[str, Any]:
     return _check("devices", OK, f"opened {', '.join(opened)}; data dir writable")
 
 
+def _camera_session(cfg: str, setup: str):
+    """The camera session of every group of a v2 setup file."""
+    from murineshiftwork.cli.evaluate import _resolve_camera_groups
+    from murineshiftwork.hardware.camera.session import CameraSession
+    from murineshiftwork.logic.config import load_setup_config
+    from murineshiftwork.logic.machine_config import resolve_data_dir
+
+    args: dict[str, Any] = {
+        "config_dir": cfg,
+        "config_file_camera": "",
+        "out_path": resolve_data_dir(cli_override=""),
+        "task": "",
+    }
+    _resolve_camera_groups(args, load_setup_config(cfg, setup))
+    return CameraSession(args["camera_groups"])
+
+
 def check_cameras(cfg: str, setup: str) -> dict[str, Any]:
     from murineshiftwork.cli.cameras import check_cameras as cameras_check
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        code = cameras_check(setup, config_dir=cfg, as_json=True)
+        code = cameras_check(
+            setup, as_json=True, session_of=lambda: _camera_session(cfg, setup)
+        )
     try:
         out = json.loads(buf.getvalue())
     except ValueError:

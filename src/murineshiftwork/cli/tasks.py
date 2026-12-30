@@ -218,7 +218,7 @@ def run_tasks_defaults(task="", **kwargs):
 
 
 def run_tasks_modes(task="", config_dir="", **kwargs):
-    """Print the modes ``--task-mode`` accepts for a task, as ``msw run`` merges them.
+    """Print the modes ``--mode`` accepts for a task, as ``msw run`` merges them.
 
     Modes come from the bundled task.yaml and from ``<config_dir>/tasks/<task>/task.yaml``,
     merged per mode with ``merge_task_modes`` (the same call ``msw run`` makes). Each mode is

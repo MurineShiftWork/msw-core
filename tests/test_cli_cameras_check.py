@@ -1,11 +1,12 @@
-"""``msw cameras check`` over fake camera backends found by entry point."""
+"""``msw cameras check`` over fake camera backends found by entry point, with a
+stand-in schema 3 config."""
 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
-import yaml
 from msw_plugin_api.camera import (
     UNIT_MISSING,
     UNIT_READY,
@@ -13,7 +14,6 @@ from msw_plugin_api.camera import (
     UnitResult,
 )
 
-from murineshiftwork.cli import tasks as cli_tasks
 from murineshiftwork.cli.cameras import check_cameras
 from murineshiftwork.cli.parser import parse_args
 
@@ -90,44 +90,67 @@ def backends(monkeypatch):
     return FakeBackend
 
 
+BEHAVIOUR = {
+    "name": "behaviour",
+    "backend": "flir_bonsai",
+    "units": [{"name": "top", "hw_id": "12345678"}, {"name": "side"}],
+}
+PUPIL = {
+    "name": "pupil",
+    "backend": "rce",
+    "record": "always",
+    "units": [{"name": "eye"}],
+    "settings": {"config": "ensemble.yaml"},
+}
+
+
 @pytest.fixture
-def config_dir(tmp_path, monkeypatch):
-    """A config dir with setup ``rig``: a video group and an always-on group."""
-    (tmp_path / "setups").mkdir()
+def config(tmp_path, monkeypatch):
+    """A stand-in schema 3 config with setup ``rig``: a video group and an always-on
+    group; ``config.settings`` are the task settings of a prepared run, and
+    ``config.asked`` records what the command asked for."""
+    from murineshiftwork.logic import config_source, run_v3
+    from murineshiftwork.logic.config.models import CameraGroup, SetupConfig
+
     (tmp_path / "ensemble.yaml").write_text("agents: []\n")
-    monkeypatch.setenv("MSW_DATA_DIR", str(tmp_path / "data"))
-    write_setup(
-        tmp_path,
-        [
-            {
-                "name": "behaviour",
-                "backend": "flir_bonsai",
-                "units": [{"name": "top", "hw_id": "12345678"}, {"name": "side"}],
-            },
-            {
-                "name": "pupil",
-                "backend": "rce",
-                "record": "always",
-                "units": [{"name": "eye"}],
-                "settings": {"config": "ensemble.yaml"},
-            },
-        ],
+    state = SimpleNamespace(groups=[BEHAVIOUR, PUPIL], settings={}, asked=[])
+    bound = SimpleNamespace(paths={"data": str(tmp_path / "host-data")}, host_set={})
+
+    def groups():
+        return [CameraGroup(**g) for g in state.groups]
+
+    class FakeV3:
+        root = tmp_path
+
+        @classmethod
+        def from_source(cls, source):
+            state.asked.append(("source", source))
+            return cls()
+
+        def setup_check(self, setup, **kw):
+            if setup != "rig":
+                raise run_v3.RunV3Error(f"no setup {setup!r} in the config")
+            state.asked.append(("groups", kw.get("host_set")))
+            return groups(), bound
+
+        def prepare(self, setup, subject, task, mode=None, **kw):
+            state.asked.append((setup, subject, task))
+            state.asked.append(("prepare", kw.get("host_set")))
+            return SimpleNamespace(
+                setup=SetupConfig(name=setup, cameras=groups()),
+                settings=dict(state.settings),
+                bound=bound,
+            )
+
+    def source(config_dir="", files=(), **kw):
+        return SimpleNamespace(config_dir=config_dir, files=list(files), **kw)
+
+    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
+    monkeypatch.setattr(config_source, "config_source", source)
+    monkeypatch.setattr(
+        "murineshiftwork.cli.tasks.find_task_by_name", lambda task_name: task_name
     )
-    return tmp_path
-
-
-def write_setup(config_dir, cameras) -> None:
-    (config_dir / "setups" / "rig.yaml").write_text(
-        yaml.safe_dump({"name": "rig", "cameras": cameras})
-    )
-
-
-def task_yaml(tmp_path, monkeypatch, settings: dict) -> None:
-    path = tmp_path / "bundled" / "task.yaml"
-    path.parent.mkdir()
-    path.write_text(yaml.safe_dump(settings))
-    monkeypatch.setattr(cli_tasks, "find_task_by_name", lambda task_name: task_name)
-    monkeypatch.setattr(cli_tasks, "_task_yaml_path", lambda name: path)
+    return state
 
 
 def closed_all():
@@ -136,17 +159,17 @@ def closed_all():
     )
 
 
-def test_all_ready_exits_0(config_dir, capsys):
-    assert check_cameras("rig", config_dir=str(config_dir)) == 0
+def test_all_ready_exits_0(config, capsys):
+    assert check_cameras("rig") == 0
     out = capsys.readouterr().out
     assert "behaviour" in out and "12345678" in out and "1.2.3" in out
     assert "3/3 camera(s) ready in 2 group(s)" in out
     assert closed_all()
 
 
-def test_one_missing_exits_1(config_dir, capsys):
+def test_one_missing_exits_1(config, capsys):
     FakeBackend.missing = {"side"}
-    assert check_cameras("rig", config_dir=str(config_dir)) == 1
+    assert check_cameras("rig") == 1
     out = capsys.readouterr().out
     line = next(
         ln for ln in out.splitlines() if ln.startswith("behaviour") and "side" in ln
@@ -156,10 +179,10 @@ def test_one_missing_exits_1(config_dir, capsys):
     assert closed_all()
 
 
-def test_policy_is_not_applied(config_dir, capsys):
-    """A failing camera under camera_failure: raise is reported, not raised."""
+def test_policy_is_not_applied(config, capsys):
+    """A failing camera under camera failure raise is reported, not raised."""
     FakeBackend.missing = {"top", "eye"}
-    assert check_cameras("rig", config_dir=str(config_dir), as_json=True) == 1
+    assert check_cameras("rig", as_json=True) == 1
     data = json.loads(capsys.readouterr().out)
     states = {u["name"]: u["state"] for g in data["groups"] for u in g["units"]}
     assert states == {"top": "missing", "side": "ready", "eye": "missing"}
@@ -189,21 +212,21 @@ def test_policy_is_not_applied(config_dir, capsys):
         ),
     ],
 )
-def test_config_error_exits_2(config_dir, capsys, cameras, message):
-    write_setup(config_dir, cameras)
-    assert check_cameras("rig", config_dir=str(config_dir)) == 2
+def test_config_error_exits_2(config, capsys, cameras, message):
+    config.groups = cameras
+    assert check_cameras("rig") == 2
     assert message in capsys.readouterr().err
     assert all(b.calls[-1] == "close" for b in FakeBackend.instances)
 
 
-def test_unknown_setup_exits_2(config_dir, capsys):
-    assert check_cameras("other", config_dir=str(config_dir)) == 2
-    assert "no setup config" in capsys.readouterr().err
+def test_unknown_setup_exits_2(config, capsys):
+    assert check_cameras("other") == 2
+    assert "no setup 'other' in the config" in capsys.readouterr().err
 
 
-def test_json_shape(config_dir, capsys):
+def test_json_shape(config, capsys):
     FakeBackend.missing = {"eye"}
-    assert check_cameras("rig", config_dir=str(config_dir), as_json=True) == 1
+    assert check_cameras("rig", as_json=True) == 1
     data = json.loads(capsys.readouterr().out)
     assert data["setup"] == "rig" and data["task"] is None and data["ok"] is False
     assert [g["name"] for g in data["groups"]] == ["behaviour", "pupil"]
@@ -222,18 +245,18 @@ def test_json_shape(config_dir, capsys):
     ]
 
 
-def test_json_config_error(config_dir, capsys):
-    write_setup(config_dir, [{"name": "x", "backend": "nope"}])
-    assert check_cameras("rig", config_dir=str(config_dir), as_json=True) == 2
+def test_json_config_error(config, capsys):
+    config.groups = [{"name": "x", "backend": "nope"}]
+    assert check_cameras("rig", as_json=True) == 2
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is False and data["groups"] == []
     assert "not installed" in data["error"]
 
 
-def test_backends_closed_after_an_interrupt(config_dir):
+def test_backends_closed_after_an_interrupt(config):
     FakeBackend.interrupt = True
     with pytest.raises(KeyboardInterrupt):
-        check_cameras("rig", config_dir=str(config_dir))
+        check_cameras("rig")
     assert closed_all()
 
 
@@ -248,12 +271,9 @@ def test_backends_closed_after_an_interrupt(config_dir):
     ],
     ids=["off", "on", "on-narrowed", "task-decides", "task-decides-narrowed"],
 )
-def test_task_decides_the_groups(
-    config_dir, tmp_path, monkeypatch, capsys, settings, groups
-):
-    task_yaml(tmp_path, monkeypatch, settings)
-    code = check_cameras("rig", task="t", config_dir=str(config_dir), as_json=True)
-    assert code == 0
+def test_task_decides_the_groups(config, capsys, settings, groups):
+    config.settings = settings
+    assert check_cameras("rig", task="t", as_json=True) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["task"] == "t"
     from_ = "settings" if "record_video" in settings else "task"
@@ -263,12 +283,50 @@ def test_task_decides_the_groups(
         assert [u["name"] for u in data["groups"][0]["units"]] == ["top"]
 
 
-def test_task_with_unknown_record_camera_exits_2(
-    config_dir, tmp_path, monkeypatch, capsys
-):
-    task_yaml(tmp_path, monkeypatch, {"record_video": True, "record_cameras": ["x"]})
-    assert check_cameras("rig", task="t", config_dir=str(config_dir)) == 2
+def test_task_with_unknown_record_camera_exits_2(config, capsys):
+    config.settings = {"record_video": True, "record_cameras": ["x"]}
+    assert check_cameras("rig", task="t") == 2
     assert "unknown camera" in capsys.readouterr().err
+
+
+def test_a_task_checks_the_run_of_its_subject(config, capsys):
+    assert check_cameras("rig", task="t", subject="s1", as_json=True) == 0
+    assert ("rig", "s1", "t") in config.asked
+    check_cameras("rig", task="t", as_json=True)
+    assert config.asked[-2] == ("rig", "_test_subject", "t")
+
+
+def test_the_data_dir_is_picked_as_a_run_does(config, monkeypatch, tmp_path):
+    from murineshiftwork.cli import evaluate
+
+    seen: list[str] = []
+    real = evaluate._resolve_camera_groups
+
+    def spy(args, setup_config):
+        seen.append(args["out_path"])
+        return real(args, setup_config)
+
+    monkeypatch.setattr(evaluate, "_resolve_camera_groups", spy)
+    check_cameras("rig", as_json=True)
+    check_cameras("rig", task="t", as_json=True)
+    check_cameras("rig", config={"out_path": str(tmp_path / "o")}, as_json=True)
+    assert seen == [
+        str(tmp_path / "host-data"),
+        str(tmp_path / "host-data"),
+        str((tmp_path / "o").resolve()),
+    ]
+
+
+def test_the_config_and_host_values_reach_the_config(config, capsys):
+    given = {"config_dir": "tree", "files": ["a.yaml"], "host_set": ["paths.data=/d"]}
+    check_cameras("rig", config=given, as_json=True)
+    check_cameras("rig", task="t", config=given, as_json=True)
+    assert ("groups", ["paths.data=/d"]) in config.asked
+    assert ("prepare", ["paths.data=/d"]) in config.asked
+    sources = [a[1] for a in config.asked if a[0] == "source"]
+    assert (sources[0].config_dir, sources[0].files) == ("tree", ["a.yaml"])
+    # the alias table is needed to translate a task's settings only
+    assert [s.need_aliases for s in sources] == [False, True]
 
 
 def test_parser_registers_cameras_check():
@@ -280,6 +338,17 @@ def test_parser_registers_cameras_check():
 def test_parser_accepts_setup_as_an_option():
     args = parse_args(["cameras", "check", "--setup", "rig"])
     assert (args["setup"], args["setup_flag"]) == ("", "rig")
+
+
+def test_the_cli_takes_the_config_options():
+    args = parse_args(
+        ["cameras", "check", "rig", "-t", "seq", "-s", "m1", "-cd", "t", "-f", "a.yaml"]
+    )
+    assert (args["subject"], args["config_dir"], args["files"]) == (
+        "m1",
+        "t",
+        ["a.yaml"],
+    )
 
 
 @pytest.mark.parametrize(
@@ -299,161 +368,11 @@ def test_run_cameras_check_takes_either_form(monkeypatch, setup, flag, code):
     assert seen == (["rig"] if code == 0 else [])
 
 
-# --- schema 3 ---
-
-
-@pytest.fixture
-def v3_tree(tmp_path, monkeypatch):
-    """A stand-in V3Config: the setup's groups, and per task a prepared run whose
-    settings choose the cameras (as by_task does)."""
-    from types import SimpleNamespace
-
-    from murineshiftwork.logic import run_v3
-    from murineshiftwork.logic.config.models import CameraGroup, SetupConfig
-
-    (tmp_path / "ensemble.yaml").write_text("agents: []\n")
-    monkeypatch.setenv("MSW_DATA_DIR", str(tmp_path / "data"))
-    groups = [
-        CameraGroup(
-            name="behaviour",
-            backend="flir_bonsai",
-            units=[{"name": "top"}, {"name": "side"}],
-        ),
-        CameraGroup(
-            name="pupil",
-            backend="rce",
-            record="always",
-            units=[{"name": "eye"}],
-            settings={"config": "ensemble.yaml"},
-        ),
-    ]
-    asked: list[tuple] = []
-
-    class FakeV3:
-        def __init__(self, root, migrate, extra_files=()):
-            self.root = tmp_path
-
-        def setup_check(self, setup, **kw):
-            asked.append(("groups", kw.get("host_set")))
-            return list(groups), bound
-
-        def prepare(self, setup, subject, task, mode=None, **kw):
-            asked.append((setup, subject, task))
-            asked.append(("prepare", kw.get("host_set")))
-            return SimpleNamespace(
-                setup=SetupConfig(name=setup, cameras=list(groups)),
-                settings={"record_video": True, "record_cameras": ["top"]},
-                bound=bound,
-            )
-
-    bound = SimpleNamespace(paths={"data": str(tmp_path / "host-data")}, host_set={})
-
-    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
-    monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)
-    return asked
-
-
-V3 = {"config_v3": "tree", "v3_migrate": "m", "v3_files": []}
-
-
-def test_v3_checks_every_camera_of_the_setup(v3_tree, capsys):
-    assert check_cameras("rig", v3=V3) == 0
-    assert "3/3 camera(s) ready in 2 group(s)" in capsys.readouterr().out
-    assert closed_all()
-
-
-def test_v3_with_a_task_checks_what_its_run_records(v3_tree, capsys):
-    code = check_cameras("rig", task="t", v3=V3, subject="s1", as_json=True)
-    assert code == 0
-    data = json.loads(capsys.readouterr().out)
-    assert [u["name"] for u in data["groups"][0]["units"]] == ["top"]
-    assert v3_tree[0] == ("rig", "s1", "t")
-    check_cameras("rig", task="t", v3=V3, as_json=True)
-    assert v3_tree[-2] == ("rig", "_test_subject", "t")
-
-
-def test_v3_takes_the_data_dir_as_a_run_does(v3_tree, monkeypatch, tmp_path):
-    from murineshiftwork.cli import evaluate
-
-    seen: list[str] = []
-    real = evaluate._resolve_camera_groups
-
-    def spy(args, setup_config):
-        seen.append(args["out_path"])
-        return real(args, setup_config)
-
-    monkeypatch.setattr(evaluate, "_resolve_camera_groups", spy)
-    check_cameras("rig", v3=V3, as_json=True)
-    check_cameras("rig", task="t", v3=V3, as_json=True)
-    check_cameras("rig", v3={**V3, "out_path": str(tmp_path / "o")}, as_json=True)
-    assert seen == [
-        str(tmp_path / "host-data"),
-        str(tmp_path / "host-data"),
-        str((tmp_path / "o").resolve()),
-    ]
-
-
-def test_v3_passes_host_values_to_the_bind(v3_tree, capsys):
-    v3 = {**V3, "host_set": ["paths.data=/d"]}
-    check_cameras("rig", v3=v3, as_json=True)
-    check_cameras("rig", task="t", v3=v3, as_json=True)
-    assert ("groups", ["paths.data=/d"]) in v3_tree
-    assert ("prepare", ["paths.data=/d"]) in v3_tree
-
-
-@pytest.mark.parametrize(
-    ("kw", "message"),
-    [
-        ({"v3": {**V3, "v3_migrate": None}}, "--v3-migrate is required"),
-        ({"v3": V3, "config_dir": "v2"}, "-cd not taken with --v3"),
-        ({"subject": "s1"}, "-s is taken with --v3 only"),
-        (
-            {"v3": {"config_v3": None, "host_set": ["paths.data=/d"]}},
-            "--host-set is taken with --v3 only",
-        ),
-    ],
-    ids=["no-migrate", "with-cd", "subject-without-v3", "host-set-without-v3"],
-)
-def test_v3_option_errors_exit_2(v3_tree, capsys, kw, message):
-    assert check_cameras("rig", as_json=True, **kw) == 2
-    assert message in json.loads(capsys.readouterr().out)["error"]
-
-
-def test_the_cli_takes_the_v3_options():
-    args = parse_args(
-        [
-            "cameras",
-            "check",
-            "rig",
-            "-t",
-            "seq",
-            "-s",
-            "m1",
-            "--v3",
-            "t",
-            "--v3-migrate",
-            "m",
-        ]
-    )
-    assert (args["subject"], args["config_v3"], args["v3_migrate"]) == ("m1", "t", "m")
-
-
-def test_v3_task_without_record_video_checks_the_video_groups(
-    v3_tree, monkeypatch, capsys
-):
-    """Video tasks pass record_video=True in their code, not their settings."""
-    from types import SimpleNamespace
-
-    from murineshiftwork.logic import run_v3
-
-    real = run_v3.V3Config.prepare
-
-    def prepare(self, *a, **kw):
-        out = real(self, *a, **kw)
-        return SimpleNamespace(setup=out.setup, settings={}, bound=out.bound)
-
-    monkeypatch.setattr(run_v3.V3Config, "prepare", prepare)
-    assert check_cameras("rig", task="t", v3=V3) == 0
-    out = capsys.readouterr().out
-    assert "3/3 camera(s) ready in 2 group(s)" in out
-    assert "the task decides" in out
+def test_no_config_exits_2(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MSW_MACHINE_CONFIG", raising=False)
+    assert check_cameras("rig", as_json=True) == 2
+    assert "no config" in json.loads(capsys.readouterr().out)["error"]
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "no-host.yaml"))
+    assert check_cameras("rig", as_json=True) == 2
+    assert "MSW_MACHINE_CONFIG" in json.loads(capsys.readouterr().out)["error"]
