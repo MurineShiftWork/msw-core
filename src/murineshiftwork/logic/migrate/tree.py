@@ -21,8 +21,14 @@ Where each v2 file lands:
 - **Subjects** become ``subjects/<s>.yaml`` (identity with the subject id read from
   the key, settings) and, when they hold task state, ``state/<s>.yaml``: the file
   runs write the subject's state to afterwards, loaded after ``subjects/``.
-- **Host values** (executable paths, service addresses) go to ``host/<machine>.yaml``,
-  the content of that machine's host file; they are never written into the tree.
+- **Host values** (executable paths, service addresses, camera agent addresses) go to
+  one host file per machine, written to a folder outside the tree
+  (:func:`render_hosts`); they are never written into the tree. A camera ensemble
+  file is written without its agents' ``api_url``, the preview stream's ``host`` and
+  ``port`` and any ``api_token``; each agent's address goes to the host file of every
+  machine whose cameras reference the file (``services.camera_agents.<agent>.url``).
+  What a host file still lacks (the data path, a service address, where a secret
+  comes from) is listed per machine (:attr:`Plan.host_todo`) and at the file's end.
 
 Refusals, each naming the file and key:
 
@@ -118,6 +124,9 @@ class Plan:
         files: relative path to the fragment written there.
         copies: relative path to the v2 file copied there (referenced files).
         host: machine name to the content of its host file.
+        host_todo: machine name to what its host file still needs by hand.
+        rewritten: relative path to the text of a referenced file migrate rewrites
+            (a camera ensemble without its endpoints).
         notes: what changed in meaning, one line each.
         refusals: what blocks writing, one line each.
         source: revision and dirty state of the v2 checkout, when it is one.
@@ -126,6 +135,8 @@ class Plan:
     files: dict[str, dict[str, Any]] = field(default_factory=dict)
     copies: dict[str, Path] = field(default_factory=dict)
     host: dict[str, dict[str, Any]] = field(default_factory=dict)
+    host_todo: dict[str, list[str]] = field(default_factory=dict)
+    rewritten: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     refusals: list[str] = field(default_factory=list)
     source: dict[str, Any] = field(default_factory=dict)
@@ -384,8 +395,7 @@ class Migrator:
                 boxes[box_name] = self.build_box(name, box_name, box or {}, machine)
             machine["boxes"] = boxes
             self.machines[name] = machine
-            if len(host) > 1:
-                self.plan.host[name] = host
+            self.plan.host[name] = host
 
     def _host_value(self, machine: str, where: str, spec: Any) -> Any:
         """A host-file value: copied from the v2 file the map names, never into the tree."""
@@ -1064,6 +1074,81 @@ class Migrator:
                     f"machines.{m_name}.devices.{name}: only used inside a combined device; not written alone"
                 )
 
+    # ---------------------------------------------------------------- host files
+
+    def build_host_files(self) -> None:
+        """Complete each machine's host file: camera agent addresses, and the list
+        of what it still needs by hand."""
+        ensembles: dict[str, dict[str, Any]] = {}
+        for name, machine in self.machines.items():
+            host = self.plan.host.setdefault(name, {"machine": name})
+            agents: dict[str, Any] = {}
+            for ref in _camera_files(machine):
+                if ref not in ensembles:
+                    ensembles[ref] = self._strip_ensemble(ref)
+                for agent, url in ensembles[ref].items():
+                    if agent in agents and agents[agent]["url"] != url:
+                        self.refuse(
+                            f"{ref}: camera agent {agent!r} has another address in "
+                            f"another file of machine {name!r}"
+                        )
+                    agents[agent] = {"url": url}
+            if agents:
+                services = host.setdefault("services", {})
+                services["camera_agents"] = dict(sorted(agents.items()))
+            todo = []
+            if "data" not in (host.get("paths") or {}):
+                todo.append("paths.data: the data directory of this host")
+            for svc in (self.map["machines"].get(name) or {}).get("services") or {}:
+                if "url" not in ((host.get("services") or {}).get(svc) or {}):
+                    todo.append(f"services.{svc}.url: the {svc} address")
+            if agents:
+                todo.append(
+                    "services.camera_agents.token: {secret: camera_agent_token}, and "
+                    "that secret, if the camera agents take a token (without it: "
+                    "$RCE_API_TOKEN)"
+                )
+            for secret in sorted(_secret_names(host.get("services") or {})):
+                todo.append(
+                    f"secrets.{secret}: {{file: <path>}} or {{env: <variable>}} "
+                    "(where this host keeps it)"
+                )
+            self.plan.host_todo[name] = todo
+
+    def _strip_ensemble(self, ref: str) -> dict[str, Any]:
+        """Rewrite a copied camera ensemble without endpoints; return its agents'
+        addresses."""
+        if ref not in self.plan.copies:
+            return {}
+        data = read_yaml(self.plan.copies[ref]) or {}
+        agents: dict[str, Any] = {}
+        for agent, spec in (
+            (data.get("agents") or {}) if isinstance(data, Mapping) else {}
+        ).items():
+            spec = spec if isinstance(spec, dict) else {}
+            url = spec.pop("api_url", None)
+            spec.pop("api_token", None)
+            if url:
+                agents[str(agent)] = url
+            else:
+                self.refuse(f"{ref}: camera agent {agent!r} has no api_url")
+            stream = ((spec.get("camera_config") or {}).get("picamera2") or {}).get(
+                "preview_stream"
+            ) or {}
+            for key, default in (("host", None), ("port", 8001)):
+                value = stream.pop(key, None)
+                if key == "port" and value not in (None, default):
+                    self.note(
+                        f"{ref}: agents.{agent} preview stream port {value} dropped; "
+                        f"the agent's default is {default}"
+                    )
+        _drop_key(data, "api_token")
+        del self.plan.copies[ref]
+        self.plan.rewritten[ref] = yaml.safe_dump(
+            data, default_flow_style=False, allow_unicode=True, sort_keys=False
+        )
+        return agents
+
     # ---------------------------------------------------------------- plan
 
     def check_task_files(self) -> None:
@@ -1080,6 +1165,7 @@ class Migrator:
         procedures = self.build_procedures()
         subjects = self.build_subjects()
         self.drop_merged_cameras()
+        self.build_host_files()
         files = self.plan.files
         for name, machine in self.machines.items():
             calibrations = split_calibrations(machine)
@@ -1117,6 +1203,35 @@ def _scope(settings: Mapping, task: str) -> dict:
     if scoped:
         out = deep_merge(out, copy.deepcopy(scoped))
     return out
+
+
+def _camera_files(machine: Mapping) -> list[str]:
+    """The tree-relative config files a machine's camera groups reference."""
+    out = []
+    for device in (machine.get("devices") or {}).values():
+        for group in (device or {}).get("groups") or []:
+            ref = ((group or {}).get("settings") or {}).get("config")
+            if isinstance(ref, str) and ref not in out:
+                out.append(ref)
+    return out
+
+
+def _secret_names(value: Any) -> set[str]:
+    if isinstance(value, Mapping):
+        if set(value) == {"secret"}:
+            return {str(value["secret"])}
+        return {n for v in value.values() for n in _secret_names(v)}
+    return set()
+
+
+def _drop_key(value: Any, key: str) -> None:
+    if isinstance(value, dict):
+        value.pop(key, None)
+        for v in value.values():
+            _drop_key(v, key)
+    elif isinstance(value, list):
+        for v in value:
+            _drop_key(v, key)
 
 
 def split_calibrations(machine: dict) -> dict[str, Any]:
@@ -1301,12 +1416,66 @@ def render(plan: Plan) -> dict[str, str]:
         for rel, doc in sorted(plan.files.items())
         for part_rel, part in layered_parts(rel, doc)
     }
-    for name, host in sorted(plan.host.items()):
-        out[f"host/{name}.yaml"] = dump(
-            {"schema_version": SCHEMA_VERSION, **host},
-            f"# Host file of machine {name}: copy to ~/.msw-machine.yaml on that host.\n",
+    for rel, text in sorted(plan.rewritten.items()):
+        out[rel] = (
+            f"{GENERATED} from {rev}: the v2 file without its endpoints\n"
+            "# (agent addresses are in each host file, services.camera_agents).\n"
+            + text
         )
     return out
+
+
+def render_hosts(plan: Plan) -> dict[str, str]:
+    """Return ``<machine>.yaml`` to the text of each machine's host file: what the
+    rig copies to ``~/.msw-machine.yaml``, with what it must still add by hand
+    listed at the end. Never part of the tree."""
+    rev = plan.source.get("revision") or "an unversioned tree"
+    out = {}
+    for name, host in sorted(plan.host.items()):
+        text = dump(
+            {"schema_version": SCHEMA_VERSION, **host},
+            f"{GENERATED} from {rev}.\n"
+            f"# Host file of machine {name}: copy to ~/.msw-machine.yaml on that host.\n",
+        )
+        todo = plan.host_todo.get(name) or []
+        if todo:
+            text += "# To add on this host by hand:\n" + "".join(
+                f"# - {line}\n" for line in todo
+            )
+        out[f"{name}.yaml"] = text
+    return out
+
+
+def validate_hosts(texts: Mapping[str, str]) -> list[str]:
+    """Parse each host file as a run's bind does; return the problems."""
+    from murineshiftwork.config import ConfigError, load_yaml
+    from murineshiftwork.config.host import parse_host_file
+
+    problems = []
+    for rel, text in sorted(texts.items()):
+        try:
+            parse_host_file(load_yaml(text, rel), rel)
+        except ConfigError as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def write_hosts(texts: Mapping[str, str], out_dir: Path, tree: Path) -> list[Path]:
+    """Write the host files into ``out_dir`` (created; files of the same name are
+    replaced), never inside ``tree``."""
+    out_dir, tree = Path(out_dir).resolve(), Path(tree).resolve()
+    if out_dir == tree or out_dir.is_relative_to(tree):
+        raise MigrationError(
+            f"{out_dir} is inside the tree {tree}: host files are per host, "
+            "never part of the tree"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for rel, text in sorted(texts.items()):
+        path = out_dir / rel
+        path.write_text(text, encoding="utf-8")
+        written.append(path)
+    return written
 
 
 GENERATED = "# Generated by `msw config migrate`"
@@ -1349,8 +1518,8 @@ def validate(texts: Mapping[str, str]) -> list[str]:
 
     Section and state files are parsed by the strict YAML loader and merged into
     one master document as a run loads it (``merge_layered``: names unique, the
-    single-owner rule, overlays); the host files, which the loader does not read,
-    are parsed strictly and checked for their schema version.
+    single-owner rule, overlays); other files (rewritten references) are parsed
+    strictly.
     """
     from murineshiftwork.config import ConfigError, load_yaml
     from murineshiftwork.config.layered import merge_layered
@@ -1365,8 +1534,6 @@ def validate(texts: Mapping[str, str]) -> list[str]:
             continue
         if rel.split("/", 1)[0] in (*SECTION_DIRS, "state"):
             fragments.append((rel, data))
-        elif (data or {}).get("schema_version") != SCHEMA_VERSION:
-            problems.append(f"{rel}: schema_version is not {SCHEMA_VERSION}")
     if not problems:
         try:
             merge_layered(fragments)

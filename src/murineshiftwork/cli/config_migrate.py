@@ -67,6 +67,7 @@ def run_config_migrate(
     aliases_file: str = "",
     write: str = "",
     update: str = "",
+    hosts: str = "",
     extra_subjects: list[str] | None = None,
     allow_dirty: bool = False,
     show_notes: bool = False,
@@ -106,7 +107,10 @@ def run_config_migrate(
             plan, carry.read_tree_state(Path(update)), ZoneInfo(tz) if tz else None
         )
     texts = tree.render(plan)
-    problems = tree.validate(texts) if plan.ok else []
+    host_texts = tree.render_hosts(plan)
+    problems = (
+        (tree.validate(texts) + tree.validate_hosts(host_texts)) if plan.ok else []
+    )
 
     source = plan.source.get("revision") or "not a git checkout"
     print(f"v2 tree: {v2_dir} ({source})")
@@ -128,6 +132,7 @@ def run_config_migrate(
     for line in problems:
         print(f"INVALID: {line}")
     target = write or update
+    hosts_dir = Path(hosts or f"{target.rstrip('/').rstrip(chr(92))}.hosts")
     if plan.refusals or problems:
         print("nothing written" if target else "migration would be refused")
         sys.exit(EXIT_FINDINGS)
@@ -138,10 +143,12 @@ def run_config_migrate(
         plan, Path(map_file).read_bytes(), Path(aliases_file).read_bytes()
     )
     try:
+        tree.write_hosts({}, hosts_dir, Path(target))  # refuse before writing
         if update:
             done = carry.update(Path(update), plan, texts, rules)
         else:
             written = tree.write(plan, texts, Path(write), rules)
+        tree.write_hosts(host_texts, hosts_dir, Path(target))
     except tree.MigrationError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
@@ -152,8 +159,19 @@ def run_config_migrate(
         )
         for rel in done.removed:
             print(f"  removed {rel}")
-        return
-    print(f"wrote {len(written)} files to {write}")
+    else:
+        print(f"wrote {len(written)} files to {write}")
+    _print_hosts(plan, hosts_dir)
+
+
+def _print_hosts(plan: Any, hosts_dir: Path) -> None:
+    """Per machine, where its host file is and what the rig must still add."""
+    print(f"host files: {hosts_dir} (copy <machine>.yaml to ~/.msw-machine.yaml)")
+    for name in sorted(plan.host):
+        todo = plan.host_todo.get(name) or []
+        print(f"  {name}: " + ("complete" if not todo else "add by hand:"))
+        for line in todo:
+            print(f"    - {line}")
 
 
 def run_config_equivalence(
@@ -162,6 +180,7 @@ def run_config_equivalence(
     map_file: str = "",
     aliases_file: str = "",
     task_dirs: list[str] | None = None,
+    hosts: str = "",
     report: str = "",
     as_json: str = "",
     title: str = "Equivalence report",
@@ -184,7 +203,9 @@ def run_config_equivalence(
         sys.exit(EXIT_USAGE)
     found = eq.find_task_dirs([Path(p) for p in task_dirs or []])
     logging.getLogger().setLevel(logging.ERROR)  # valve fit extrapolation warnings
-    checker = eq.Equivalence(Path(v3_dir), map_data, aliases, found)
+    checker = eq.Equivalence(
+        Path(v3_dir), map_data, aliases, found, host_dir=Path(hosts) if hosts else None
+    )
     if checker.problems:
         for line in checker.problems:
             print(f"PACKAGE: {line}", file=sys.stderr)
@@ -234,7 +255,12 @@ def run_config_equivalence(
     sys.exit(EXIT_OK if result.ok else EXIT_FINDINGS)
 
 
-def _resolver(map_file: str, aliases_file: str, task_dirs: list[str] | None) -> Any:
+def _resolver(
+    map_file: str,
+    aliases_file: str,
+    task_dirs: list[str] | None,
+    hosts: str = "",
+) -> Any:
     """``path -> Equivalence`` with the map, aliases and task packages read once."""
     import logging
 
@@ -251,7 +277,13 @@ def _resolver(map_file: str, aliases_file: str, task_dirs: list[str] | None) -> 
                 f"Error: {root!s} is not a schema 3 tree (no setups/)", file=sys.stderr
             )
             sys.exit(EXIT_USAGE)
-        checker = eq.Equivalence(Path(root), map_data, aliases, found)
+        checker = eq.Equivalence(
+            Path(root),
+            map_data,
+            aliases,
+            found,
+            host_dir=Path(hosts) if hosts else None,
+        )
         if checker.problems:
             for line in checker.problems:
                 print(f"PACKAGE: {line}", file=sys.stderr)
@@ -269,6 +301,7 @@ def run_config_diff(
     aliases_file: str = "",
     task_dirs: list[str] | None = None,
     as_json: str = "",
+    hosts: str = "",
     **kwargs: Any,
 ) -> None:
     """Handler for ``msw config diff``."""
@@ -277,7 +310,7 @@ def run_config_diff(
 
     from murineshiftwork.logic.migrate import impact
 
-    make = _resolver(map_file, aliases_file, task_dirs)
+    make = _resolver(map_file, aliases_file, task_dirs, hosts)
     diffs = impact.diff_trees(
         make(Path(before)), make(Path(after)), impact.combinations(Path(baseline))
     )
@@ -324,6 +357,7 @@ def run_config_edits(
     aliases_file: str = "",
     task_dirs: list[str] | None = None,
     every: bool = False,
+    hosts: str = "",
     **kwargs: Any,
 ) -> None:
     """Handler for ``msw config edits``."""
@@ -334,7 +368,7 @@ def run_config_edits(
     if not isinstance(edits, list) or not edits:
         print(f"Error: {edits_file!r} holds no list of edits", file=sys.stderr)
         sys.exit(EXIT_USAGE)
-    make = _resolver(map_file, aliases_file, task_dirs)
+    make = _resolver(map_file, aliases_file, task_dirs, hosts)
     results = impact.check_edits(
         Path(tree), edits, impact.combinations(Path(baseline)), make, every=every
     )

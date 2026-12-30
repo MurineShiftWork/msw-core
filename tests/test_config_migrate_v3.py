@@ -470,6 +470,10 @@ def test_procedure_task_resolves_as_a_procedure_run(v2: Path, tmp_path: Path) ->
 # --- written output: idempotent, host files, notes -----------------------------------
 
 
+def _body(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n", 1)[-1])
+
+
 def _write_tree(v2: Path, out: Path, map_data=None) -> tree.Plan:
     plan = _plan(v2, map_data)
     assert plan.ok, plan.refusals
@@ -512,12 +516,23 @@ def _with_host_values(v2: Path) -> dict:
     return data
 
 
+def _hosts(v2: Path, tmp_path: Path, map_data: dict) -> tuple[Path, tree.Plan]:
+    out = tmp_path / "v3"
+    plan = _write_tree(v2, out, map_data)
+    hosts = tmp_path / "hosts"
+    texts = tree.render_hosts(plan)
+    assert tree.validate_hosts(texts) == []
+    tree.write_hosts(texts, hosts, out)
+    return hosts, plan
+
+
 def test_host_values_go_to_the_host_file_only(v2: Path, tmp_path: Path) -> None:
     from murineshiftwork.config.host import load_host_file
 
+    hosts, _ = _hosts(v2, tmp_path, _with_host_values(v2))
     out = tmp_path / "v3"
-    _write_tree(v2, out, _with_host_values(v2))
-    host = load_host_file(out / "host" / "rig-a.yaml")
+    assert not (out / "host").exists()
+    host = load_host_file(hosts / "rig-a.yaml")
     assert host.machine == "rig-a"
     assert host.paths == {"bonsai_exe": "C:\\Bonsai\\Bonsai.exe"}
     assert host.services == {"openephys": {"url": "oe-host"}}
@@ -531,17 +546,17 @@ def test_host_values_go_to_the_host_file_only(v2: Path, tmp_path: Path) -> None:
 def test_a_secret_reference_goes_to_the_host_file(v2: Path, tmp_path: Path) -> None:
     data = _with_host_values(v2)
     data["machines"]["rig-a"]["services"]["svc"] = {"token": {"secret": "svc_token"}}
-    out = tmp_path / "v3"
-    _write_tree(v2, out, data)
-
-    def body(path: Path) -> dict:
-        text = path.read_text(encoding="utf-8")
-        return yaml.safe_load(text.split("---\n", 1)[-1])
-
-    machine = body(out / "machines" / "rig-a.yaml")["machines"]["rig-a"]
+    hosts, plan = _hosts(v2, tmp_path, data)
+    machine = _body(tmp_path / "v3" / "machines" / "rig-a.yaml")["machines"]["rig-a"]
     assert machine["services"]["svc"] == {}
-    host = body(out / "host" / "rig-a.yaml")
+    host = _body(hosts / "rig-a.yaml")
     assert host["services"]["svc"] == {"token": {"secret": "svc_token"}}
+    assert "secrets" not in host  # where the secret comes from is the rig's
+    todo = plan.host_todo["rig-a"]
+    assert any(t.startswith("secrets.svc_token:") for t in todo)
+    assert any(t.startswith("services.svc.url:") for t in todo)
+    text = (hosts / "rig-a.yaml").read_text(encoding="utf-8")
+    assert "# - secrets.svc_token:" in text
 
 
 def test_an_empty_endpoint_is_left_out_of_the_host_file(
@@ -551,12 +566,62 @@ def test_an_empty_endpoint_is_left_out_of_the_host_file(
     setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
     setup["open_ephys_url"] = ""
     _write(v2 / "setups" / "setup-a.yaml", setup)
-    out = tmp_path / "v3"
-    _write_tree(v2, out, data)
-    host = yaml.safe_load(
-        (out / "host" / "rig-a.yaml").read_text(encoding="utf-8").split("---\n", 1)[1]
+    hosts, plan = _hosts(v2, tmp_path, data)
+    assert "services" not in _body(hosts / "rig-a.yaml")
+    assert "services.openephys.url: the openephys address" in plan.host_todo["rig-a"]
+
+
+def test_every_machine_gets_a_host_file_naming_what_it_lacks(
+    v2: Path, tmp_path: Path
+) -> None:
+    hosts, plan = _hosts(v2, tmp_path, _map())
+    assert _body(hosts / "rig-a.yaml") == {"schema_version": 3, "machine": "rig-a"}
+    assert plan.host_todo["rig-a"] == ["paths.data: the data directory of this host"]
+    with pytest.raises(tree.MigrationError, match="inside the tree"):
+        tree.write_hosts({}, tmp_path / "v3" / "host", tmp_path / "v3")
+
+
+def test_camera_agent_addresses_move_to_the_host_file(v2: Path, tmp_path: Path) -> None:
+    ensemble = {
+        "settings": {"max_recording_duration_sec": 60.0},
+        "agents": {
+            "agent-a": {
+                "api_url": "http://agent-a.example/api/v1",
+                "api_token": "not-in-the-tree",
+                "camera_config": {
+                    "picamera2": {
+                        "preview_stream": {"host": "agent-a.example", "port": 8001}
+                    }
+                },
+            }
+        },
+    }
+    _write(v2 / "device_configs" / "cameras" / "a.cameras.yaml", ensemble)
+    data = _map()
+    data["machines"]["rig-a"]["devices"]["cams"] = {
+        "type": "cameras",
+        "backend": "rce",
+        "group": "rce",
+        "rce": {"config": "${paths.config}/device_configs/cameras/a.cameras.yaml"},
+    }
+    data["setups"]["setup-a"]["uses"]["cameras"] = ["cams"]
+    hosts, plan = _hosts(v2, tmp_path, data)
+    host = _body(hosts / "rig-a.yaml")
+    assert host["services"]["camera_agents"] == {
+        "agent-a": {"url": "http://agent-a.example/api/v1"}
+    }
+    assert any(
+        t.startswith("services.camera_agents.token") for t in plan.host_todo["rig-a"]
     )
-    assert "services" not in host
+    text = (
+        tmp_path / "v3" / "device_configs" / "cameras" / "a.cameras.yaml"
+    ).read_text()
+    assert "agent-a.example" not in text and "not-in-the-tree" not in text
+    written = yaml.safe_load(text)
+    assert written["agents"]["agent-a"]["camera_config"]["picamera2"] == {
+        "preview_stream": {}
+    }
+    assert written["settings"] == ensemble["settings"]
 
 
 def test_dropped_keys_are_noted(v2: Path) -> None:
@@ -778,10 +843,6 @@ def test_rules_inside_the_v2_tree_are_refused(v2: Path, capsys) -> None:
 
 
 # --- one home for calibrations, the rules in the tree, --update ----------------------
-
-
-def _body(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n", 1)[-1])
 
 
 def test_calibrations_live_in_state_and_the_box_declares_the_valve(
