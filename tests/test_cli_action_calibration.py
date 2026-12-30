@@ -91,8 +91,8 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         },
     )
     _write(
-        root / "subjects/s001_m0001.yaml",
-        {"subjects": {"s001_m0001": {"identity": {"subject_id": "s001"}}}},
+        root / "subjects/s001.yaml",
+        {"subjects": {"s001": {"identity": {"animal_id": "m0001"}}}},
     )
     host = tmp_path / "host.yaml"
     host.write_text("schema_version: 3\nmachine: rig\n", encoding="utf-8")

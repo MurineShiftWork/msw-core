@@ -184,10 +184,13 @@ def validate(
     out.warnings += [str(w) for w in bridge.loaded.warnings]
     out.problems += [f"task package: {p}" for p in bridge.problems]
     document = bridge.document
-    for name, known in (("setup", setup), ("subject", subject)):
-        names = document.setups if name == "setup" else document.subjects
-        if known and known not in names:
-            out.add(f"no {name} {known!r} in the config")
+    if setup and setup not in document.setups:
+        out.add(f"no setup {setup!r} in the config")
+    if subject:  # its key, folder name or an alias
+        key = bridge.subject_key(subject)
+        if key is None:
+            out.add(f"no subject {subject!r} in the config")
+        subject = key or subject
     if task and task not in bridge.packages:
         out.add(f"no task {task!r} in the alias table")
     if out.problems:
@@ -576,7 +579,7 @@ def run_config_bundle(
     resolution = _resolution(config, setup, subject, task, task_mode, ())
     run = {"setup": setup, "task": task}
     if resolution.run.subject is not None:
-        run["subject"] = subject
+        run["subject"] = resolution.run.subject.name  # the key: a bundle names no other
     if task_mode:
         run["mode"] = task_mode
     try:

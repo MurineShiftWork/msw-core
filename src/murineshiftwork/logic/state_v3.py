@@ -7,8 +7,8 @@ what was recorded). When the session ends, :meth:`StateRecorder.finish` applies 
 run's updates where the run's ``state_write`` says:
 
 - ``tree``: to the config tree through the files connector, under ``state/.lock``:
-  subject state into the ``state/`` file holding the subject (``state/<subject>.yaml``
-  when none does), calibrations to ``state/machines.<machine>.yaml``. Each update
+  subject state into the ``state/`` file holding the subject
+  (``state/<subject_id>.yaml`` when none does), calibrations to ``state/machines.<machine>.yaml``. Each update
   names the revision the run started from, so state from an ``-f`` file based on an
   older revision than the tree's gives conflicts, recorded, never silent overwrites.
 - ``return``: nothing is written on disk. The updates are applied to the state the
@@ -25,7 +25,9 @@ Tasks keep calling the v2 functions (``save_subject_task_state``,
 in the process (one run per process), those functions hand their call to it instead
 of touching files, so a task needs no change to run from a schema 3 config:
 
-- **Subject state.** ``save_subject_task_state(.., task, {key: value})`` becomes a
+- **Subject state.** Tasks name the subject by its folder name (what they receive as
+  ``subject``); the recorder takes it, or the key, and records under the key.
+  ``save_subject_task_state(.., task, {key: value})`` becomes a
   ``merge`` at ``/state/tasks/<task>/<key>``, with the value the run started from as
   ``before`` and the resolved run's ``state_revision`` as ``basis``. A load during
   the run returns the run's starting state with its own saves merged in, as the v2
@@ -101,6 +103,16 @@ class StateRecorder:
             "tree" if self._config_root else "return"
         )
         self._document = getattr(prepared, "document", None)
+        #: the names a task may give the subject: its key, and its folder name,
+        #: which tasks receive as ``subject``
+        self.subject_names = {self.subject} if self.subject else set()
+        subjects = getattr(self._document, "subjects", None) or {}
+        if self.subject in subjects:
+            from murineshiftwork.config import subject_dir_of
+
+            self.subject_names.add(
+                subject_dir_of(self.subject, subjects[self.subject].identity)
+            )
         self.simulated = bool(getattr(prepared.bound, "simulated", False))
         self.connector: Any = None
         #: the session YAML's ``state_return`` (``state_write: return``), once finished
@@ -252,7 +264,7 @@ class StateRecorder:
         """
         from murineshiftwork.logic.config import deep_merge
 
-        if subject != self.subject or task != self.task:
+        if subject not in self.subject_names or task != self.task:
             raise ValueError(
                 f"state for {subject}/{task} in the run of {self.subject}/{self.task}"
             )

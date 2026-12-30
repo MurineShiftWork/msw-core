@@ -20,6 +20,10 @@ subject state to the v2 branch), so the newer state wins, decided per piece:
   measured (``source: procedure``, the substance it ran with) or one entered by hand
   (``manual``) keeps its substance.
 
+State a tree holds under a subject's v2 name (a tree migrated before subjects were
+keyed by subject id) moves to the subject's key, ``state/<subject_id>.yaml``, with
+its content unchanged; the old file is removed.
+
 Naive v2 timestamps are read in the map's ``calibration_timezone``. A tree subject no
 v2 subject file defines keeps its state (the loader ignores it until a file defines
 the subject); a calibration of a valve the map no longer has is dropped, with a line.
@@ -151,6 +155,15 @@ def carry_state(plan: Plan, tree: TreeState, tz: ZoneInfo | None) -> list[str]:
     """
     lines: list[str] = []
     files = plan.files
+    # a tree migrated before subjects were keyed by subject id holds their state
+    # under the v2 name: it moves to the key, content unchanged
+    for old, key in sorted(plan.subjects.items()):
+        if old != key and old in tree.subjects and key not in tree.subjects:
+            state, rel = tree.subjects.pop(old)
+            tree.subjects[key] = (state, rel)
+            lines.append(
+                f"subject {key}: state of {old} from {rel} moved to {STATE}/{key}.yaml"
+            )
     v2_subjects = {
         name: entry["state"]
         for rel, doc in files.items()

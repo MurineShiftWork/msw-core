@@ -119,6 +119,11 @@ def run_config_migrate(
         head = rel.split("/", 1)[0]
         sections[head] = sections.get(head, 0) + 1
     print("files: " + ", ".join(f"{k} {v}" for k, v in sorted(sections.items())))
+    renamed = sum(1 for name, key in plan.subjects.items() if name != key)
+    print(
+        f"subjects: {len(plan.subjects)}, {renamed} keyed by subject id "
+        "(the v2 name is the folder name the namespace builds)"
+    )
     if plan.copies:
         print(f"copied: {len(plan.copies)} referenced files")
     print(f"notes: {len(plan.notes)}" + ("" if show_notes else " (--notes to list)"))

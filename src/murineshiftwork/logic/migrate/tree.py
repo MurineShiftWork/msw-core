@@ -18,9 +18,13 @@ Where each v2 file lands:
   written per task (the map made it the setup's, for every task).
 - **Task overlays** become ``tasks/<t>.yaml`` (settings and modes), plus the map's role
   maps. Tasks that become procedures go to ``procedures/<p>.yaml`` from the map.
-- **Subjects** become ``subjects/<s>.yaml`` (identity with the subject id read from
-  the key, settings) and, when they hold task state, ``state/<s>.yaml``: the file
-  runs write the subject's state to afterwards, loaded after ``subjects/``.
+- **Subjects** are keyed by their subject id: a v2 name is the subject's folder name,
+  and the ``subject_dir`` rule of the namespace in use splits it into the key and the
+  identity fields the namespace declares, then must build the v2 name back from them.
+  A name that does not split is refused. Each becomes ``subjects/<subject_id>.yaml``
+  (identity, settings) and, when it holds task state, ``state/<subject_id>.yaml``:
+  the file runs write the subject's state to afterwards, loaded after ``subjects/``.
+  The subject's ``id`` is still derived from the v2 name, so it does not change.
 - **Host values** (executable paths, service addresses, camera agent addresses) go to
   one host file per machine, written to a folder outside the tree
   (:func:`render_hosts`); they are never written into the tree. A camera ensemble
@@ -130,6 +134,7 @@ class Plan:
         copies: relative path to the v2 file copied there (referenced files).
         host: machine name to the content of its host file.
         host_todo: machine name to what its host file still needs by hand.
+        subjects: v2 subject name to its schema 3 key (the subject id).
         rewritten: relative path to the text of a referenced file migrate rewrites
             (a camera ensemble without its endpoints).
         notes: what changed in meaning, one line each.
@@ -142,6 +147,7 @@ class Plan:
     host: dict[str, dict[str, Any]] = field(default_factory=dict)
     host_todo: dict[str, list[str]] = field(default_factory=dict)
     rewritten: dict[str, str] = field(default_factory=dict)
+    subjects: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     refusals: list[str] = field(default_factory=list)
     source: dict[str, Any] = field(default_factory=dict)
@@ -1014,10 +1020,11 @@ class Migrator:
     # ---------------------------------------------------------------- subjects
 
     def build_subjects(self) -> dict[str, tuple[dict, dict]]:
-        out: dict[str, tuple[dict, dict]] = {}
-        from murineshiftwork.config.ids import check_subject_key
-        from murineshiftwork.namespace.paths import parse_subject
+        """The subjects by key (subject id); :attr:`Plan.subjects` maps each v2 name
+        to its key."""
+        from murineshiftwork.namespace.paths import split_subject_dir
 
+        out: dict[str, tuple[dict, dict]] = {}
         files = self.v2_files("subjects")
         extra: set[str] = set()
         for directory in self.extra_subjects:
@@ -1027,32 +1034,35 @@ class Migrator:
                     continue
                 files[path.stem] = path
                 extra.add(path.stem)
+        named: dict[str, str] = {}
         for name, path in files.items():
             if name in self.excluded_subjects:
                 continue
+            where = str(path) if name in extra else f"subjects/{name}.yaml"
             try:
-                check_subject_key(name)
+                key, fields = (
+                    (name, {}) if name.startswith("_") else split_subject_dir(name)
+                )
             except ValueError as exc:
                 if name in extra:
                     self.note(f"{path}: skipped: {exc}")
                 else:
-                    self.refuse(f"subjects/{name}.yaml: {exc}")
+                    self.refuse(f"{where}: {exc}")
                 continue
+            if key in named:
+                self.refuse(f"{where}: subject id {key!r} is also {named[key]}'s")
+                continue
+            named[key] = where
             v2 = read_yaml(path) or {}
-            where = f"subjects/{name}.yaml"
-            if name in extra:
-                where = str(path)
             self.check_file_keys("subject", where, v2)
             if v2.get("name", name) != name:
                 self.refuse(
                     f"{where}: name {v2.get('name')!r} differs from the file name"
                 )
-            identity: dict[str, Any] = {}
-            if not name.startswith("_"):
-                identity["subject_id"] = parse_subject(name)["subject_id"]
-            for key in ("registered", "project", "experiment", "comment", "aliases"):
-                if key in v2:
-                    identity[key] = v2[key]
+            identity: dict[str, Any] = dict(fields)
+            for item in ("registered", "project", "experiment", "comment", "aliases"):
+                if item in v2:
+                    identity[item] = v2[item]
             if identity.get("registered") == "":
                 identity["registered"] = None
             subject: dict[str, Any] = {
@@ -1063,7 +1073,8 @@ class Migrator:
             if settings:
                 subject["settings"] = settings
             state = {t: s for t, s in (v2.get("task_state") or {}).items() if s}
-            out[name] = (subject, {"tasks": copy.deepcopy(state)} if state else {})
+            out[key] = (subject, {"tasks": copy.deepcopy(state)} if state else {})
+            self.plan.subjects[name] = key
         return out
 
     # ---------------------------------------------------------------- checks
@@ -1410,10 +1421,28 @@ def plan_migration(
     return migrator.build()
 
 
+class _Dumper(yaml.SafeDumper):
+    """Quotes a string of digits (a tag such as ``008``): YAML 1.1 and 1.2 read it
+    differently plain, and the strict loader refuses it."""
+
+
+def _str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+    style = "'" if value.isdigit() else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_Dumper.add_representer(str, _str)
+
+
 def dump(doc: Mapping[str, Any], header: str = "") -> str:
     """Return a fragment as YAML text the strict loader reads back unchanged."""
-    body = yaml.safe_dump(
-        doc, default_flow_style=False, allow_unicode=True, sort_keys=False, width=100
+    body = yaml.dump(
+        doc,
+        Dumper=_Dumper,
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
+        width=100,
     )
     return header + "---\n" + body
 

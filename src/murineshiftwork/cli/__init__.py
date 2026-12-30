@@ -190,7 +190,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "cameras": frozenset({"check", "reset"}),
     "action": None,
     "calibration": None,
-    "config": frozenset({"validate", "show", "where", "bundle"}),
+    "config": frozenset({"validate", "show", "where", "bundle", "check-subjects"}),
     "tasks": frozenset({"list", "modes"}),
     "setup": None,
     "subject": None,
