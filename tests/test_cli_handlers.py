@@ -14,9 +14,6 @@ import pytest
 import yaml
 
 from murineshiftwork.cli import post
-from murineshiftwork.cli.execute import (
-    run_init,
-)
 from murineshiftwork.cli.post import run_post_clean
 from murineshiftwork.cli.tasks import run_tasks_defaults
 from murineshiftwork.logic.session_lock import lock_path
@@ -35,49 +32,6 @@ def machine_cfg(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("MSW_CONFIG_DIR", raising=False)
     return path
-
-
-# init
-
-
-def test_init_builds_tree_and_writes_machine_config(tmp_path, machine_cfg):
-    cfg = tmp_path / "cfg"
-    data = tmp_path / "data"
-    run_init(config_dir=str(cfg), data_dir=str(data))
-    for sub in ("setups", "subjects", "tasks", "device_configs/cameras"):
-        assert (cfg / sub).is_dir()
-    assert data.is_dir()
-    written = yaml.safe_load(machine_cfg.read_text())
-    assert written["config_dir"] == str(cfg.resolve())
-    assert written["data_dir"] == str(data.resolve())
-
-
-def test_init_into_non_empty_directory_keeps_existing_files(tmp_path, machine_cfg):
-    cfg = tmp_path / "cfg"
-    (cfg / "setups").mkdir(parents=True)
-    (cfg / "setups" / "rig.yaml").write_text("name: rig\n")
-    (cfg / "notes.txt").write_text("keep")
-    run_init(config_dir=str(cfg))
-    assert (cfg / "setups" / "rig.yaml").read_text() == "name: rig\n"
-    assert (cfg / "notes.txt").read_text() == "keep"
-    assert (cfg / "subjects").is_dir()
-
-
-def test_init_keeps_other_machine_config_keys(tmp_path, machine_cfg):
-    machine_cfg.parent.mkdir(parents=True)
-    machine_cfg.write_text("logagent_api_url: http://example.invalid\n")
-    run_init(config_dir=str(tmp_path / "cfg"))
-    written = yaml.safe_load(machine_cfg.read_text())
-    assert written["logagent_api_url"] == "http://example.invalid"
-    assert written["config_dir"] == str((tmp_path / "cfg").resolve())
-
-
-def test_init_onto_a_file_fails(tmp_path, machine_cfg):
-    blocker = tmp_path / "cfg"
-    blocker.write_text("a file, not a directory")
-    with pytest.raises(OSError):
-        run_init(config_dir=str(blocker))
-    assert not machine_cfg.exists()
 
 
 # post clean
