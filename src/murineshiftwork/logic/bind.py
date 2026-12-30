@@ -36,7 +36,9 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
    definition, ``MSW_SECRET_<NAME>``, ``~/.msw-secrets/<name>``). A missing secret
    refuses the run. Values are never written to the record.
 8. **Derived.** A liquid-reward port whose valve was calibrated with another
-   substance is refused. A procedure's valve list (``procedures.<p>.valves``: a
+   substance is refused, except in a liquid calibration procedure
+   (:data:`VALVE_CALIBRATIONS`): it measures the valve with the port's substance and
+   replaces that calibration, so it is the way out and only warns. A procedure's valve list (``procedures.<p>.valves``: a
    flush preset's, or ``-ts VALVE_NUMBERS``) naming a valve the box does not declare
    is refused (:func:`undeclared_valves`): that valve may be an air line or not
    connected at all. Valve fits per calibrated valve, with their age against the
@@ -74,6 +76,10 @@ VALVE_SAMPLE_UL: Final = (1.0, 2.0, 5.0)
 HOST_SET_ORIGIN: Final = "cli:--host-set"
 HOST_FILE_ORIGIN: Final = "host file"
 CAMERA_AGENTS: Final = "camera_agents"
+VALVE_CALIBRATIONS: Final = frozenset(
+    {"calibrate_liquid_static", "calibrate_liquid_dynamic"}
+)
+"""Procedures that measure valve calibrations with the port's reward substance."""
 """Host service of the camera agents: ``<agent>: {url}`` and ``token``."""
 CAMERA_AGENTS_TOKEN: Final = "token"
 SECRETS_OF_CAMERAS: Final = "cameras"
@@ -534,7 +540,8 @@ def bind(
     # 8. derived
     boxes = thaw(run.boxes)
     box = boxes.get(thaw(run.uses).get("box"), {}) if run.uses.get("box") else {}
-    _substances(box, problems)
+    procedure = getattr(run.procedure, "name", None) if run.procedure else None
+    _substances(box, warnings if procedure in VALVE_CALIBRATIONS else problems)
     problems += undeclared_valves(run)
     valves = _valves(box, settings, now, problems, warnings)
     stage = _stage(thaw(run.uses), devices, problems)
@@ -970,7 +977,8 @@ def _valves_source(run: Any, procedure: str) -> str:
 
 def _substances(box: Mapping[str, Any], problems: list[str]) -> None:
     """A liquid-reward port's substance must be the one its valve was calibrated
-    with: a calibration is a volume per open time of that liquid only."""
+    with: a calibration is a volume per open time of that liquid only. Each
+    mismatch goes to ``problems`` (the run's refusals, or a calibration's warnings)."""
     valves = {str(n): v for n, v in (box.get("valves") or {}).items()}
     for number, port in sorted((box.get("ports") or {}).items(), key=_int_key):
         reward = (port or {}).get("reward") or {}
