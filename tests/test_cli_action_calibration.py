@@ -284,6 +284,21 @@ def test_plot_takes_a_machine_or_every_box(tree: Path, tmp_path: Path, capsys) -
     assert len(list((tmp_path / "b").glob("*.pdf"))) == 1
 
 
+def test_plot_never_opens_a_pyplot_figure(
+    tree: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """A pyplot figure starts the GUI backend (Tk on Windows runners)."""
+    import matplotlib.pyplot as plt
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("pyplot figure opened")
+
+    monkeypatch.setattr(plt, "figure", refuse)
+    monkeypatch.setattr(plt, "subplots", refuse)
+    run_calibration(machine="rig", output_dir=str(tmp_path), config_dir=str(tree))
+    assert len(list(tmp_path.glob("*.pdf"))) == 1
+
+
 def test_plot_without_calibrations_says_so(tree: Path, tmp_path: Path, capsys) -> None:
     (tree / "state/machines.rig.yaml").unlink()
     run_calibration(output_dir=str(tmp_path / "out"), config_dir=str(tree))
