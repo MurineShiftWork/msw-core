@@ -36,7 +36,10 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
    definition, ``MSW_SECRET_<NAME>``, ``~/.msw-secrets/<name>``). A missing secret
    refuses the run. Values are never written to the record.
 8. **Derived.** A liquid-reward port whose valve was calibrated with another
-   substance is refused. Valve fits per calibrated valve, with their age against the
+   substance is refused. A procedure's valve list (``procedures.<p>.valves``: a
+   flush preset's, or ``-ts VALVE_NUMBERS``) naming a valve the box does not declare
+   is refused (:func:`undeclared_valves`): that valve may be an air line or not
+   connected at all. Valve fits per calibrated valve, with their age against the
    calibration policy, and the stage controller settings, through the same code v2
    uses, so a bound run executes as v2 would.
 
@@ -529,6 +532,7 @@ def bind(
     boxes = thaw(run.boxes)
     box = boxes.get(thaw(run.uses).get("box"), {}) if run.uses.get("box") else {}
     _substances(box, problems)
+    problems += undeclared_valves(run)
     valves = _valves(box, settings, now, problems, warnings)
     stage = _stage(thaw(run.uses), devices, problems)
 
@@ -913,6 +917,54 @@ def _valves(
     return out
 
 
+def undeclared_valves(run: Any) -> list[str]:
+    """One line per procedure valve list of ``run`` (``settings.procedures.<p>.
+    valves``) that names a valve its box does not declare, naming the valves, the
+    box, the machine and where the list came from (the preset, ``-ts`` or the file).
+    """
+    from murineshiftwork.config.frozen import thaw
+
+    settings = thaw(run.settings) or {}
+    box_name = (run.uses or {}).get("box")
+    box = (thaw(run.boxes) or {}).get(box_name) or {} if box_name else {}
+    declared = sorted(_number(n) for n in (box.get("valves") or {}))
+    out = []
+    for name, block in sorted((settings.get("procedures") or {}).items()):
+        valves = (block or {}).get("valves") if isinstance(block, Mapping) else None
+        if not isinstance(valves, list | tuple):
+            continue
+        missing = list(dict.fromkeys(v for v in valves if _number(v) not in declared))
+        if not missing:
+            continue
+        where = f"box {box_name} of {run.machine.name}" if box_name else "no box"
+        out.append(
+            f"{name} valves {missing} are not on {where} "
+            f"({_valves_source(run, name)}); the box declares {declared}"
+        )
+    return out
+
+
+def _number(value: Any) -> Any:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _valves_source(run: Any, procedure: str) -> str:
+    """Where a procedure's valve list came from, for the operator."""
+    source = (run.provenance or {}).get(f"/settings/procedures/{procedure}/valves")
+    if source is None:
+        return "unknown source"
+    origin = str(getattr(source, "origin", "") or "")
+    if getattr(source, "level", "") == "preset":
+        preset = getattr(run.procedure, "preset", None)
+        return f"preset {preset}" if preset else f"a preset in {origin}"
+    if origin.startswith("cli:"):
+        return "-ts"
+    return origin or str(getattr(source, "level", "") or "unknown source")
+
+
 def _substances(box: Mapping[str, Any], problems: list[str]) -> None:
     """A liquid-reward port's substance must be the one its valve was calibrated
     with: a calibration is a volume per open time of that liquid only."""
@@ -978,4 +1030,5 @@ __all__ = [
     "apply_host_set",
     "bind",
     "parse_host_set",
+    "undeclared_valves",
 ]

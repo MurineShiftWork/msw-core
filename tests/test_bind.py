@@ -631,3 +631,74 @@ def test_secrets_for_names_sections_or_entries(
     assert "services" not in bound._filled
     with pytest.raises(BindError, match="secret lab_token"):
         bind(run, host, simulate=True, claims=CLAIMS, secrets_for=("services.lab",))
+
+
+def _flush_run(valves: Any, source: Any, preset: str | None = None) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        settings={"procedures": {"flush": {"valves": valves, "open_s": 1.0}}},
+        uses={"box": "box-1"},
+        boxes={"box-1": {"valves": {1: {}, 3: {}}}},
+        machine=SimpleNamespace(name="rig"),
+        provenance={"/settings/procedures/flush/valves": source},
+        procedure=SimpleNamespace(name="flush", preset=preset),
+    )
+
+
+@pytest.mark.parametrize(
+    "source, preset, where",
+    [
+        (
+            {"level": "preset", "origin": "procedures/flush.yaml"},
+            "seq_fill",
+            "preset seq_fill",
+        ),
+        ({"level": "run", "origin": "cli:--set"}, None, "-ts"),
+        ({"level": "setup", "origin": "setups/s.yaml"}, None, "setups/s.yaml"),
+    ],
+)
+def test_a_flush_valve_the_box_does_not_declare_is_refused(
+    source: dict, preset: str | None, where: str
+) -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic.bind import undeclared_valves
+
+    run = _flush_run([2, 1, 6, 3, 7], SimpleNamespace(**source), preset)
+    assert undeclared_valves(run) == [
+        f"flush valves [2, 6, 7] are not on box box-1 of rig ({where}); "
+        "the box declares [1, 3]"
+    ]
+
+
+def test_a_flush_list_of_declared_valves_passes() -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic.bind import undeclared_valves
+
+    source = SimpleNamespace(level="preset", origin="pkg:flush")
+    assert undeclared_valves(_flush_run([3, 1], source, "fill")) == []
+    run = _flush_run([1], source)
+    run.settings = {"procedures": {"flush": {"open_s": 1.0}}}  # the box's valves
+    assert undeclared_valves(run) == []
+
+
+def test_bind_refuses_an_undeclared_flush_valve(run: Any) -> None:
+    from types import SimpleNamespace
+
+    from murineshiftwork.config.frozen import thaw
+
+    settings = {**thaw(run.settings), "procedures": {"flush": {"valves": [1, 6]}}}
+    source = SimpleNamespace(level="run", origin="cli:--set")
+    flush = run.model_copy(
+        update={
+            "settings": settings,
+            "provenance": {"/settings/procedures/flush/valves": source},
+        }
+    )
+    with pytest.raises(BindError) as exc:
+        bind(flush, _host(), simulate=True, claims=CLAIMS, now=NOW)
+    assert exc.value.problems == [
+        "flush valves [6] are not on box box of rig (-ts); the box declares [1]"
+    ]
