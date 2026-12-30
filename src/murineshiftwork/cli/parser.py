@@ -29,9 +29,9 @@ from murineshiftwork.cli.defaults import (
 from murineshiftwork.cli.doctor import run_doctor
 from murineshiftwork.cli.entities import run_setup, run_subject
 from murineshiftwork.cli.execute import (
-    run_init,
     run_task,
 )
+from murineshiftwork.cli.init_host import run_init
 from murineshiftwork.cli.post import run_post_clean
 from murineshiftwork.cli.tasks import (
     run_tasks_defaults,
@@ -325,23 +325,94 @@ def _add_retired(sub_parsers, name: str) -> None:
 def make_subparser_init(sub_parsers):
     p = sub_parsers.add_parser(
         "init",
-        help="Initialise MSW on this machine (writes ~/.murineshiftwork/msw_machine.yaml)",
-        epilog=_CREDIT_EPILOG,
+        help="Write this machine's host file (~/.msw-machine.yaml)",
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Writes the schema 3 host file: the machine this host is, its paths
+            (config tree, data directory, others), service endpoints, camera agent
+            addresses, secret references and run policy. Asks for the machine, the
+            config tree and the data directory when not given and a terminal is
+            attached. The file is validated before it is written, and never
+            written inside a config tree.
+
+            A secret's value is never written: --secret SERVICE.KEY=NAME writes
+            {secret: NAME}, and the file ends with how to define secrets.NAME on
+            this host ({file: PATH} or {env: VARIABLE}).
+
+            Examples:
+              msw init --machine rig-a --config ~/msw-configs --data /data/msw
+              msw init --machine rig-a --service labwatch.url=https://lw.example \\
+                  --secret labwatch.token=labwatch_token \\
+                  --camera-agent agent-a=http://agent-a.example:8876/api/v1
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
     )
+    p.add_argument("--machine", type=str, default="", help="The machine this host is")
     p.add_argument(
-        "config_dir",
+        "-cd",
+        "--config",
         type=str,
-        help="Path to the shared msw_configs directory (created if absent)",
+        default="",
+        dest="config_dir",
+        metavar="DIR",
+        help="The config tree (paths.config)",
     )
     p.add_argument(
-        "--data-dir",
+        "--data",
         type=str,
         default="",
         dest="data_dir",
-        help="Default output directory for session data (saved in msw_machine.yaml)",
+        help="Data directory (paths.data)",
     )
-    p.add_argument("--force", action="store_true", default=False)
+    p.add_argument(
+        "--path",
+        action="append",
+        default=[],
+        dest="paths",
+        metavar="NAME=VALUE",
+        help="Another path (paths.NAME), e.g. bonsai_exe=C:/Bonsai/Bonsai.exe",
+    )
+    p.add_argument(
+        "--service",
+        action="append",
+        default=[],
+        dest="services",
+        metavar="SERVICE.KEY=VALUE",
+        help="A service endpoint, e.g. openephys.url=HOST:PORT (no secrets)",
+    )
+    p.add_argument(
+        "--camera-agent",
+        action="append",
+        default=[],
+        dest="camera_agents",
+        metavar="AGENT=URL",
+        help="A camera agent's API URL (services.camera_agents.AGENT.url)",
+    )
+    p.add_argument(
+        "--secret",
+        action="append",
+        default=[],
+        dest="secrets",
+        metavar="SERVICE.KEY=NAME",
+        help="A secret reference ({secret: NAME}), e.g. camera_agents.token=agent_token",
+    )
+    p.add_argument(
+        "--state-write",
+        choices=("tree", "return"),
+        default="",
+        dest="state_write",
+        help="policy.state_write (default: left to the run)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        type=str,
+        default="",
+        help="Write here instead (default: MSW_MACHINE_CONFIG, else ~/.msw-machine.yaml)",
+    )
+    p.add_argument("--force", action="store_true", default=False, help="Replace it")
     p.set_defaults(func=run_init)
 
 

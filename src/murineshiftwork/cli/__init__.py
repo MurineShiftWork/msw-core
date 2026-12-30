@@ -30,7 +30,7 @@ def run_cli(*args):
     if len(args) > 0 and str(args[0]).endswith(".py"):
         _, args = args[0], args[1:]
 
-    if len(args) <= 1:
+    if len(args) <= 1 and list(args) != ["init"]:  # a bare init asks what it needs
         args = args + ["-h"]
 
     _refuse_removed_run_flags(args)
@@ -142,7 +142,14 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     if isinstance(exc, refused):
         return "refused"
     # a run, and the config commands that load the config as a run does
-    reads = args_dict.get("command") in ("run", "config", "tasks", "setup", "subject")
+    reads = args_dict.get("command") in (
+        "run",
+        "config",
+        "tasks",
+        "setup",
+        "subject",
+        "init",
+    )
     return "refused" if reads and isinstance(exc, _refusals()) else None
 
 
@@ -172,7 +179,6 @@ def _failure_message(exc: BaseException) -> str:
 #: schema 3 tree (not available for schema 3 yet). The migrate tools (config
 #: migrate, equivalence, diff, edits) read both layouts and are not listed.
 _V2_ONLY: dict[str, frozenset[str] | None] = {
-    "init": None,
     "doctor": None,
 }
 #: commands that take the schema 3 config (``-cd``, the host file, ``-f``)
@@ -185,6 +191,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "tasks": frozenset({"list", "modes"}),
     "setup": None,
     "subject": None,
+    "init": None,
 }
 
 
@@ -199,7 +206,7 @@ def _named(table: dict[str, frozenset[str] | None], args_dict: dict) -> bool:
 
 
 def _config_dir(args_dict: dict) -> str:
-    """The config dir a command points at: ``-cd`` (``init``: its argument), else
+    """The config dir a command points at: ``-cd`` (``init``: the tree it names), else
     the host file's ``paths.config``, else the v2 lookup (``MSW_CONFIG_DIR``, the v2
     machine config), so a v2 rig is told to migrate."""
     from murineshiftwork.logic.config_source import host_config_dir

@@ -154,6 +154,28 @@ where the run's state goes (`--state-to`). A simulated run records the update in
 the session and never applies it (`state_apply` lists it as `not applied:
 simulated run`).
 
+## This machine's host file
+
+```sh
+msw init [--machine <m>] [-cd <tree>] [--data <dir>] [--path NAME=VALUE ...]
+        [--service SERVICE.KEY=VALUE ...] [--camera-agent AGENT=URL ...]
+        [--secret SERVICE.KEY=NAME ...] [--state-write tree|return] [-o FILE] [--force]
+```
+
+Writes the schema 3 host file (`MSW_MACHINE_CONFIG`, else `~/.msw-machine.yaml`):
+`machine`, `paths` (`config` from `-cd`, `data`, others), `services` (endpoints, and
+`camera_agents.<agent>.url` per camera agent), secret references and
+`policy.state_write`. A bare `msw init` on a terminal asks for the machine, the tree
+and the data directory. It says whether the tree it names defines the machine.
+
+A secret's value is never written. `--secret labwatch.token=labwatch_token` writes
+`{secret: labwatch_token}`, and the file ends with how to define the secret on this
+host (`secrets.<name>: {file: PATH}` or `{env: VARIABLE}`); a secret-like key given a
+value with `--service` is refused. The file is validated as a run reads it before it is
+written, and is never written inside a config tree (the one `-cd` names, a tree
+migrate wrote, or a v2 tree): the tree is shared, a host file is per host. An existing
+file is kept unless `--force`.
+
 ## Checking and inspecting the config
 
 ```sh

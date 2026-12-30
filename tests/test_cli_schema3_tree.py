@@ -112,12 +112,9 @@ def test_every_command_refuses_a_v2_tree(tree, v2_tree, caplog, argv) -> None:
     assert _snapshot(v2_tree) == before
 
 
-def test_init_refuses_in_one_line(tree, v2_tree, caplog) -> None:
-    assert _refused(["init", str(v2_tree)], caplog).endswith(f"{V2} ({v2_tree})")
-    caplog.clear()
-    before = _snapshot(tree)
-    assert _refused(["init", str(tree)], caplog).endswith(f"msw init: {NOT_YET}")
-    assert _snapshot(tree) == before
+def test_init_refuses_a_v2_tree_in_one_line(tree, v2_tree, caplog) -> None:
+    message = _refused(["init", "--machine", "rig-a", "-cd", str(v2_tree)], caplog)
+    assert message.endswith(f"{V2} ({v2_tree})")
 
 
 def test_the_v2_default_config_dir_is_checked_too(

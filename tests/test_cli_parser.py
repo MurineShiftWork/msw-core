@@ -15,8 +15,8 @@ def test_version_exits_cleanly():
     "argv,expected",
     [
         (
-            ["init", "/tmp/msw_cfg"],
-            {"command": "init", "config_dir": "/tmp/msw_cfg"},
+            ["init", "--machine", "rig-a", "-cd", "/tmp/msw_cfg"],
+            {"command": "init", "machine": "rig-a", "config_dir": "/tmp/msw_cfg"},
         ),
         (
             ["setup", "list"],

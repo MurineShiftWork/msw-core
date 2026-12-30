@@ -12,11 +12,6 @@ from murineshiftwork.hardware.camera.session import (
 )
 from murineshiftwork.hardware.simulate_guard import mark_simulated
 from murineshiftwork.logic.interrupts import interrupts_raise
-from murineshiftwork.logic.machine_config import (
-    get_machine_config_path,
-    write_machine_config,
-)
-from murineshiftwork.logic.misc import print_box
 from murineshiftwork.logic.run_context import RunContext
 from murineshiftwork.logic.run_outcome import (  # exit codes re-exported
     EXIT_DEGRADED as EXIT_DEGRADED,
@@ -382,39 +377,3 @@ def _run_task_locked(ctx: RunContext, args_dict: dict) -> None:
 
 # ---------------------------------------------------------------------------
 # murineshiftwork init
-
-
-def run_init(**args_dict):
-    """Write ~/.murineshiftwork/msw_machine.yaml with the given config_dir.
-
-    Also creates the config_dir directory structure if it does not exist.
-    """
-    config_dir = Path(args_dict["config_dir"]).expanduser().resolve()
-
-    # Create directory tree
-    for sub in ("setups", "subjects", "tasks", "device_configs/cameras"):
-        (config_dir / sub).mkdir(parents=True, exist_ok=True)
-
-    extra = {}
-    data_dir_arg = args_dict.get("data_dir", "")
-    if data_dir_arg:
-        data_dir = Path(data_dir_arg).expanduser().resolve()
-        data_dir.mkdir(parents=True, exist_ok=True)
-        extra["data_dir"] = str(data_dir)
-
-    write_machine_config(config_dir, **extra)
-
-    data_line = (
-        f"Data dir:   {extra.get('data_dir', '(not set: defaults to ~/data)')}\n"
-        if extra.get("data_dir")
-        else ""
-    )
-    print_box(
-        f"Initialised MSW on this machine.\n"
-        f"Config dir: {config_dir}\n"
-        f"{data_line}"
-        f"Machine config: {get_machine_config_path()}\n\n"
-        f"Next steps:\n"
-        f"  murineshiftwork setup create <setup_name>\n"
-        f"  murineshiftwork subject add -s <subject_name>"
-    )
