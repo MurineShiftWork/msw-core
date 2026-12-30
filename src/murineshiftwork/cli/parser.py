@@ -787,7 +787,18 @@ def make_subparser_config(sub_parsers):
             and a key alias table, and print what the schema 3 tree would hold. With
             --write the tree is written into an empty directory; every fragment is
             loaded by the strict schema 3 loader first. Host-specific values go to
-            host/<machine>.yaml, the content of each machine's host file.
+            host/<machine>.yaml, the content of each machine's host file. The tree
+            keeps a copy of the rules in .msw/ (aliases.yaml, map.yaml and their
+            hashes in migrate.yaml), which runs read.
+
+            --update TREE regenerates an existing schema 3 tree in place and keeps
+            the state its runs wrote: per subject task block and per valve
+            calibration the newer of the tree and v2 wins (by its timestamp; the
+            tree on a tie). Each choice is printed. Files that would not change are
+            not rewritten.
+
+            Migrate the v2 tree of the branch the rigs commit to (a checkout of
+            main), with the rules from another checkout.
 
             Refused, with the file and key named: a key the alias table does not
             cover, a shared key set differently per task at one setup or subject, a
@@ -807,6 +818,12 @@ def make_subparser_config(sub_parsers):
     )
     pmg.add_argument(
         "--write", default="", metavar="DIR", help="Write the tree into DIR (empty)"
+    )
+    pmg.add_argument(
+        "--update",
+        default="",
+        metavar="TREE",
+        help="Regenerate the schema 3 tree TREE in place, keeping its newer state/",
     )
     pmg.add_argument(
         "--extra-subjects",

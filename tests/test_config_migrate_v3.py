@@ -775,3 +775,130 @@ def test_rules_inside_the_v2_tree_are_refused(v2: Path, capsys) -> None:
         args["func"](**args)
     assert exc.value.code == 2
     assert "inside the v2 tree" in capsys.readouterr().err
+
+
+# --- one home for calibrations, the rules in the tree, --update ----------------------
+
+
+def _body(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n", 1)[-1])
+
+
+def test_calibrations_live_in_state_and_the_box_declares_the_valve(
+    v2: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "v3"
+    _write_tree(v2, out)
+    box = _body(out / "machines" / "rig-a.yaml")["machines"]["rig-a"]["boxes"]["box-a"]
+    assert box["valves"] == {1: {}}
+    state = _body(out / "state" / "machines.rig-a.yaml")
+    cal = state["machines"]["rig-a"]["boxes"]["box-a"]["valves"][1]["calibration"]
+    assert cal["points"][1] == {"open_s": 0.05, "volume_ul": 2.0}
+    loaded = load_layered(out).document.machines["rig-a"].boxes["box-a"]
+    assert loaded.valves[1].calibration is not None
+
+
+def _cli(v2: Path, tmp_path: Path, *extra: str) -> None:
+    map_file, alias_file = tmp_path / "map.yaml", tmp_path / "aliases.yaml"
+    if not map_file.exists():
+        _write(map_file, _map())
+        _write(alias_file, ALIASES)
+    args = parse_args(
+        args=["config", "migrate", str(v2), "--map", str(map_file)]
+        + ["--aliases", str(alias_file), *extra]
+    )
+    args["func"](**args)
+
+
+def test_the_tree_carries_its_rules(v2: Path, tmp_path: Path) -> None:
+    import hashlib
+
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    rules = out / ".msw"
+    assert (rules / "aliases.yaml").read_bytes() == (
+        tmp_path / "aliases.yaml"
+    ).read_bytes()
+    meta = _body(rules / "migrate.yaml")
+    assert (
+        meta["aliases_sha256"]
+        == hashlib.sha256((tmp_path / "aliases.yaml").read_bytes()).hexdigest()
+    )
+    assert (
+        meta["map_sha256"]
+        == hashlib.sha256((rules / "map.yaml").read_bytes()).hexdigest()
+    )
+
+
+def _set_state(path: Path, subject: str, level: int, updated: str) -> None:
+    data = _body(path)
+    data["subjects"][subject]["state"]["tasks"]["task-a"] = {
+        "level": level,
+        "updated": updated,
+    }
+    path.write_text("# Written by msw\n" + yaml.safe_dump(data), encoding="utf-8")
+
+
+def test_update_keeps_the_newer_state_of_tree_and_v2(
+    v2: Path, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    state = out / "state" / f"{SUBJECT}.yaml"
+    _set_state(state, SUBJECT, 7, "2026-03-01T10:00:00")  # a rig's run
+    cal_file = out / "state" / "machines.rig-a.yaml"
+    cal = _body(cal_file)
+    valve = cal["machines"]["rig-a"]["boxes"]["box-a"]["valves"][1]["calibration"]
+    valve["measured_at"] = "2026-02-01T10:00:00+00:00"  # a calibration run
+    cal_file.write_text(yaml.safe_dump(cal), encoding="utf-8")
+    subject = yaml.safe_load((v2 / "subjects" / f"{SUBJECT}.yaml").read_text())
+    subject["task_state"]["task-a"] = {"level": 4, "updated": "2026-02-01T10:00:00"}
+    _write(v2 / "subjects" / f"{SUBJECT}.yaml", subject)
+    capsys.readouterr()
+
+    _cli(v2, tmp_path, "--update", str(out))
+    printed = capsys.readouterr().out
+    assert "task-a: tree kept" in printed
+    assert "calibration rig-a/box-a valve 1: tree kept" in printed
+    doc = load_layered(out).document
+    assert doc.subjects[SUBJECT].state.tasks["task-a"]["level"] == 7
+    kept = doc.machines["rig-a"].boxes["box-a"].valves[1].calibration
+    assert kept is not None and kept.measured_at.month == 2
+
+    # v2 moved on later: v2 wins that block
+    subject["task_state"]["task-a"] = {"level": 9, "updated": "2026-04-01T10:00:00"}
+    _write(v2 / "subjects" / f"{SUBJECT}.yaml", subject)
+    _cli(v2, tmp_path, "--update", str(out))
+    assert "task-a: v2 newer" in capsys.readouterr().out
+    assert load_layered(out).document.subjects[SUBJECT].state.tasks["task-a"] == {
+        "level": 9,
+        "updated": "2026-04-01T10:00:00",
+    }
+    # nothing changed: nothing rewritten
+    _cli(v2, tmp_path, "--update", str(out))
+    assert "0 written, 0 removed" in capsys.readouterr().out
+
+
+def test_update_removes_stale_generated_files_and_keeps_hand_written_ones(
+    v2: Path, tmp_path: Path
+) -> None:
+    from murineshiftwork.logic.migrate import carry
+
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    stale = out / "tasks" / "gone.yaml"
+    stale.write_text(f"{tree.GENERATED} from x\n---\nschema_version: 3\n")
+    _cli(v2, tmp_path, "--update", str(out))
+    assert not stale.exists()
+
+    (out / "subjects" / "mine.yaml").write_text("schema_version: 3\n")
+    plan = _plan(v2)
+    with pytest.raises(tree.MigrationError, match="subjects/mine.yaml"):
+        carry.update(out, plan, tree.render(plan), {})
+
+
+def test_update_needs_a_schema_3_tree(v2: Path, tmp_path: Path, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _cli(v2, tmp_path, "--update", str(tmp_path / "nothing"))
+    assert exc.value.code == 2
+    assert "not a schema 3 tree" in capsys.readouterr().err
