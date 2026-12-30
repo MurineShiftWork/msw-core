@@ -1205,3 +1205,80 @@ def test_an_undeclared_flush_valve_is_a_bind_refusal(
             "the box declares [1]",
         )
     ]
+
+
+# --- a package's level 0: task.v3.yaml ----------------------------------------------
+
+
+def _package(root: Path, task: str, v2: dict | None, v3: str | None) -> Path:
+    directory = root / task
+    directory.mkdir(parents=True)
+    if v2 is not None:
+        _write(directory / "task.yaml", v2)
+    if v3 is not None:
+        (directory / "task.v3.yaml").write_text(v3, encoding="utf-8")
+    return directory
+
+
+LEVEL0_A = """schema_version: 3
+tasks:
+  task-a:
+    version: 4
+    requires: [bpod, box]
+    settings:
+      barcode: {bit_duration_s: 0.04}
+      tasks:
+        task-a: {n_trials: 60}
+    modes:
+      short:
+        tasks:
+          task-a: {n_trials: 12}
+"""
+
+
+def test_level_0_is_read_from_task_v3_yaml_not_task_yaml(tmp_path: Path) -> None:
+    table = AliasTable(ALIASES)
+    root = tmp_path / "packages"
+    _package(root, "task-a", {"version": 1, "default": {"n_trials": 50}}, LEVEL0_A)
+    _package(
+        root, "task-b", None, "schema_version: 3\ntasks:\n  task-b: {version: 2}\n"
+    )
+    found = eq.find_task_dirs([root])
+    assert found["task-a"].parent == found["task-b"].parent == root
+
+    pkg = eq.load_package("task-a", found["task-a"], table, None)
+    assert pkg.source == "task.v3.yaml" and pkg.problems == []
+    assert pkg.settings == {
+        "barcode": {"bit_duration_s": 0.04},
+        "tasks": {"task-a": {"n_trials": 60}},
+    }
+    assert pkg.modes == {"short": {"tasks": {"task-a": {"n_trials": 12}}}}
+    assert (pkg.version, pkg.requires) == (4, ["bpod", "box"])
+    # the v2 keys handed to the task: values the level holds, the task's own
+    # bound keys, requires; not the common bound keys (v2 code injects them)
+    assert pkg.declares("n_trials", None)
+    assert pkg.declares("barcode_bit_duration_ms", None)
+    assert pkg.declares("BNC_SYNC", None)
+    assert not pkg.declares("config_dir", None)
+    assert not pkg.declares("valve_s_for_ul", None)
+    assert pkg.declares("n_trials", "short") and not pkg.declares("window", "short")
+
+    only_v3 = eq.load_package("task-b", found["task-b"], table, None)
+    assert only_v3.found and only_v3.version == 2
+
+
+def test_a_package_without_task_v3_yaml_keeps_its_task_yaml(tmp_path: Path) -> None:
+    table = AliasTable(ALIASES)
+    root = tmp_path / "packages"
+    _package(root, "task-a", {"version": 1, "default": {"n_trials": 50}}, None)
+    pkg = eq.load_package("task-a", eq.find_task_dirs([root])["task-a"], table, None)
+    assert pkg.source == "task.yaml" and pkg.version == 1
+    assert pkg.settings == {"tasks": {"task-a": {"n_trials": 50}}}
+
+
+def test_a_level_0_without_the_tasks_block_is_a_problem(tmp_path: Path) -> None:
+    table = AliasTable(ALIASES)
+    root = tmp_path / "packages"
+    directory = _package(root, "task-a", None, "schema_version: 3\ntasks: {}\n")
+    pkg = eq.load_package("task-a", directory, table, None)
+    assert pkg.problems == ["package task-a: task.v3.yaml: no tasks.task-a"]

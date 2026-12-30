@@ -1068,7 +1068,8 @@ def make_subparser_config(sub_parsers):
             resolve the same combination of the schema 3 tree and rebuild each v2 key
             through the alias table. Differences listed in the map's
             expected_differences are expected; any other is unexpected. Task package
-            defaults come from each installed task's task.yaml, or --task-dir.
+            level 0 comes from each installed task's task.v3.yaml, or --task-dir (a
+            package without one: its v2 task.yaml through the alias table).
 
             Exit codes: 0 no unexpected differences, 1 unexpected differences, 2 usage.
             """
@@ -1087,7 +1088,7 @@ def make_subparser_config(sub_parsers):
         default=[],
         dest="task_dirs",
         metavar="DIR",
-        help="Directory of <task>/task.yaml package defaults (before installed ones)",
+        help="Directory of <task>/task.v3.yaml package level 0 (before installed ones)",
     )
     peq.add_argument(
         "--hosts",
@@ -1118,7 +1119,7 @@ def make_subparser_config(sub_parsers):
             default=[],
             dest="task_dirs",
             metavar="DIR",
-            help="Directory of <task>/task.yaml package defaults (before installed ones)",
+            help="Directory of <task>/task.v3.yaml package level 0 (before installed ones)",
         )
         p.add_argument(
             "--hosts",
@@ -1470,7 +1471,7 @@ def make_subparser_tasks(sub_parsers):
 
             Commands:
               msw tasks list                     List installed tasks
-              msw tasks defaults <task_name>     Print the package's task.yaml
+              msw tasks defaults <task_name>     Print the package's task.v3.yaml
               msw tasks modes <task_name>        List the modes --mode accepts
 
             Examples:
@@ -1512,7 +1513,7 @@ def make_subparser_tasks(sub_parsers):
     # --- defaults ---
     pd = sub.add_parser(
         "defaults",
-        help="Print the package's task.yaml for a task",
+        help="Print the package's level 0 (task.v3.yaml, else task.yaml) for a task",
         formatter_class=ArgparseFormatter,
         epilog=_CREDIT_EPILOG,
     )

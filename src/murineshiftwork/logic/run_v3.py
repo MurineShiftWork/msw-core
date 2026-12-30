@@ -243,7 +243,8 @@ class V3Config:
         root: the schema 3 config tree; ``None`` (or ``""``) for a run from
             ``extra_files`` alone.
         extra_files: the run's ``-f`` config files, loaded after the tree, in order.
-        task_dirs: extra directories of ``<task>/task.yaml`` (before installed ones).
+        task_dirs: extra directories of ``<task>/task.v3.yaml`` (before installed
+            ones).
         aliases: the alias table file; ``None`` for none (a config check that
             translates no task).
         map_file: the migration map file; ``None`` for none.
@@ -403,7 +404,7 @@ class V3Config:
                 f"{setup}/{subject}/{task}: {why.replace('tree', 'config')}"
             )
         if not self.bridge.packages[task].found:
-            logger.warning("%s: no package task.yaml found; level 0 is empty", task)
+            logger.warning("%s: no package task.v3.yaml found; level 0 is empty", task)
         # only this run's package: another task's package does not stop it
         if self.bridge.packages[task].problems:
             raise RunV3Error(

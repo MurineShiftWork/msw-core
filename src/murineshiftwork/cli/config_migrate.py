@@ -220,7 +220,7 @@ def run_config_equivalence(
         ),
     }
     if missing:
-        extra["tasks without a package task.yaml"] = ", ".join(missing)
+        extra["tasks without a package level 0"] = ", ".join(missing)
     text = eq.render_report(result, title, extra)
     if report:
         Path(report).write_text(text, encoding="utf-8")

@@ -272,8 +272,10 @@ They work with the installed task packages alone. With a config (`-cd`, the host
 file's `paths.config`, `-f` files, read as `msw run` reads them), `list` marks a task
 the config defines settings for `[config]` and one its alias table cannot run
 `[not in the alias table]`, and lists the tasks the config defines that are not
-installed. `modes` lists the package's modes with the keys each sets as the package
-names them, and the modes the config defines (`tasks.<task>.modes`, a procedure's
+installed. A package's modes and defaults are its level 0, `task.v3.yaml` next to the
+task's code (a package without one: its v2 `task.yaml`), which `msw run` and
+`msw config equivalence` read too. `modes` lists the package's modes with the keys each
+sets as the package names them, and the modes the config defines (`tasks.<task>.modes`, a procedure's
 `procedures.<p>.presets`) with file, line and schema 3 keys; a mode both define
 applies the package's with the config's on top. `msw tasks init-configs` copied v2
 task overlays and is retired. `--filter` has no short form: `-f` is a config file, as
