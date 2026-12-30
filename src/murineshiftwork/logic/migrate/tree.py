@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import posixpath
 import re
 import subprocess
 from collections.abc import Iterator, Mapping
@@ -1176,7 +1177,9 @@ class Migrator:
         files = self.plan.files
         for name, machine in self.machines.items():
             calibrations = split_calibrations(machine)
-            files[f"machines/{name}.yaml"] = {"machines": {name: machine}}
+            files[f"machines/{name}.yaml"] = {
+                "machines": {name: _refs_from(machine, "machines")}
+            }
             if calibrations:
                 files[f"state/machines.{name}.yaml"] = {
                     "machines": {name: {"boxes": calibrations}}
@@ -1220,6 +1223,25 @@ def _camera_files(machine: Mapping) -> list[str]:
             ref = ((group or {}).get("settings") or {}).get("config")
             if isinstance(ref, str) and ref not in out:
                 out.append(ref)
+    return out
+
+
+def _refs_from(machine: Mapping, folder: str) -> dict:
+    """The machine with each camera config reference written relative to
+    ``folder``, the tree folder of the file that names it.
+
+    The loader reads a reference relative to the file naming it, so
+    ``device_configs/cameras/x.yaml`` named in ``machines/m.yaml`` is written
+    ``../device_configs/cameras/x.yaml``. Inside the plan references stay
+    tree-relative (host files and the ensemble rewrite read them).
+    """
+    out = copy.deepcopy(dict(machine))
+    for device in (out.get("devices") or {}).values():
+        for group in (device or {}).get("groups") or []:
+            settings = (group or {}).get("settings") or {}
+            ref = settings.get("config")
+            if isinstance(ref, str):
+                settings["config"] = posixpath.relpath(ref, folder)
     return out
 
 
