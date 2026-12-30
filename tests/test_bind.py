@@ -435,6 +435,46 @@ def test_a_port_rewarding_another_substance_than_its_valve_calibration_is_refuse
     ]
 
 
+@pytest.mark.parametrize(
+    "procedure", ["calibrate_liquid_static", "calibrate_liquid_dynamic"]
+)
+def test_a_liquid_calibration_binds_with_a_substance_mismatch_and_warns(
+    tmp_path: Path, procedure: str
+) -> None:
+    machine = _machine()
+    machine["boxes"]["box"]["ports"][1]["reward"]["substance"] = "sucrose"
+    document = load_config(_tree(tmp_path, machine), claims=CLAIMS).document
+    run = resolve(
+        document,
+        RunRequest.procedure_run("s", procedure),
+        package_defaults={},
+        known_procedures=[procedure],
+        claims=CLAIMS,
+    ).run
+    bound = bind(run, _host(), simulate=True, claims=CLAIMS)
+    assert (
+        "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
+        "recalibrate the valve with that substance"
+    ) in bound.warnings
+
+
+def test_another_procedure_with_a_substance_mismatch_is_refused(
+    tmp_path: Path,
+) -> None:
+    machine = _machine()
+    machine["boxes"]["box"]["ports"][1]["reward"]["substance"] = "sucrose"
+    document = load_config(_tree(tmp_path, machine), claims=CLAIMS).document
+    run = resolve(
+        document,
+        RunRequest.procedure_run("s", "flush"),
+        package_defaults={},
+        known_procedures=["flush"],
+        claims=CLAIMS,
+    ).run
+    with pytest.raises(BindError, match="calibrated with 'water'"):
+        bind(run, _host(), simulate=True, claims=CLAIMS)
+
+
 # ------------------------------------------------------------------ camera agents
 
 
