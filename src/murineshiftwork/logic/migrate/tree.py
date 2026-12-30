@@ -1137,7 +1137,7 @@ class Migrator:
             url = spec.pop("api_url", None)
             spec.pop("api_token", None)
             if url:
-                agents[str(agent)] = url
+                agents[str(agent)] = _agent_url(str(url))
             else:
                 self.refuse(f"{ref}: camera agent {agent!r} has no api_url")
             stream = ((spec.get("camera_config") or {}).get("picamera2") or {}).get(
@@ -1251,6 +1251,17 @@ def _secret_names(value: Any) -> set[str]:
             return {str(value["secret"])}
         return {n for v in value.values() for n in _secret_names(v)}
     return set()
+
+
+def _agent_url(url: str) -> str:
+    """A camera agent's address with each run of slashes in its path made one
+    (v2 files wrote ``http://<agent>:<port>//api/v1``)."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    head, slash, path = rest.partition("/")
+    path = re.sub(r"/{2,}", "/", slash + path)
+    return f"{scheme}{sep}{head}{path}"
 
 
 def _drop_key(value: Any, key: str) -> None:

@@ -624,6 +624,39 @@ def test_camera_agent_addresses_move_to_the_host_file(v2: Path, tmp_path: Path) 
     assert written["settings"] == ensemble["settings"]
 
 
+def test_a_camera_agent_address_loses_its_doubled_slash(
+    v2: Path, tmp_path: Path
+) -> None:
+    ensemble = {"agents": {"agent-a": {"api_url": "http://agent-a.example:80//api/v1"}}}
+    _write(v2 / "device_configs" / "cameras" / "a.cameras.yaml", ensemble)
+    data = _map()
+    data["machines"]["rig-a"]["devices"]["cams"] = {
+        "type": "cameras",
+        "backend": "rce",
+        "group": "rce",
+        "rce": {"config": "${paths.config}/device_configs/cameras/a.cameras.yaml"},
+    }
+    data["setups"]["setup-a"]["uses"]["cameras"] = ["cams"]
+    hosts, _ = _hosts(v2, tmp_path, data)
+    host = _body(hosts / "rig-a.yaml")
+    assert host["services"]["camera_agents"] == {
+        "agent-a": {"url": "http://agent-a.example:80/api/v1"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://a.example:80//api/v1", "http://a.example:80/api/v1"),
+        ("http://a.example//api//v1/", "http://a.example/api/v1/"),
+        ("http://a.example/api/v1", "http://a.example/api/v1"),
+        ("a.example//api", "a.example/api"),
+    ],
+)
+def test_agent_url_collapses_slashes_in_the_path_only(url: str, expected: str) -> None:
+    assert tree._agent_url(url) == expected
+
+
 def test_a_camera_config_is_named_relative_to_the_machine_file(
     v2: Path, tmp_path: Path
 ) -> None:
