@@ -13,6 +13,11 @@ they are not config fragments, and the ``n`` of a config file's provenance label
 ``cli:-f[n]`` counts the config files only. An ``-f`` alias table or map replaces the
 tree's.
 
+A file holding ``bundle_version`` is a source bundle (``msw config bundle``): the
+run's tree files and ``-f`` files, the files its devices reference, the alias table
+and the map, each with its sha256. It is the run's whole config: given with ``-cd``
+or other ``-f`` files it is refused, and the host file's ``paths.config`` is not read.
+
 A v2 tree (``setups/``, ``subjects/`` or ``tasks/`` without the schema 3 marks) is
 refused in one line by every command except the migrate tools: :data:`V2_TREE`.
 """
@@ -33,6 +38,9 @@ TREE_MAP: Final = f"{TREE_META}/map.yaml"
 
 V2_TREE: Final = "v2 config tree: run msw config migrate"
 """The one line every command but the migrate tools prints for a v2 tree."""
+
+BUNDLE_VERSION: Final = "bundle_version"
+"""The top-level key of a source bundle file (``msw config bundle``)."""
 
 NOT_YET: Final = "not available for schema 3 yet"
 """The one line a command without a schema 3 path prints for a schema 3 tree."""
@@ -106,10 +114,13 @@ class ConfigSource:
     """The run's own config files (``-f``), in order, alias table and map left out."""
     aliases: Path | None = None
     map_file: Path | None = None
+    bundle: Path | None = None
+    """A source bundle (``msw config bundle``): the run's whole config, alias table
+    and map included."""
 
 
 def _document_kind(path: Path) -> str:
-    """``aliases``, ``map`` or ``config`` by the file's top-level keys."""
+    """``aliases``, ``map``, ``bundle`` or ``config`` by the file's top-level keys."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except (OSError, yaml.YAMLError):
@@ -119,7 +130,29 @@ def _document_kind(path: Path) -> str:
             return "aliases"
         if "map_version" in data:
             return "map"
+        if BUNDLE_VERSION in data:
+            return "bundle"
     return "config"
+
+
+def _bundle_source(config_dir: str, files: Sequence[str]) -> ConfigSource | None:
+    """The source of a run from a bundle: the bundle alone, no tree (the host
+    file's ``paths.config`` is not read).
+
+    Raises:
+        ConfigSourceError: a bundle with ``-cd`` or with other ``-f`` files.
+    """
+    bundles = [
+        f for f in files if Path(f).is_file() and _document_kind(Path(f)) == "bundle"
+    ]
+    if not bundles:
+        return None
+    if config_dir.strip() or len(files) > 1:
+        raise ConfigSourceError(
+            f"-f {bundles[0]}: a bundle is the run's whole config; give it alone, "
+            "without -cd and other -f files"
+        )
+    return ConfigSource(root=None, bundle=Path(bundles[0]))
 
 
 def config_source(
@@ -140,6 +173,9 @@ def config_source(
     """
     from murineshiftwork.logic.config.io import is_schema3_tree
 
+    bundled = _bundle_source(config_dir, files)
+    if bundled is not None:
+        return bundled
     tree = config_dir.strip()
     root_from = "-cd" if tree else ""
     if not tree:

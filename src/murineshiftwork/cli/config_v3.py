@@ -551,3 +551,49 @@ def run_config_where(
     if not found:
         print(f"{key}: no file or package default writes it", file=sys.stderr)
         sys.exit(1)
+
+
+# ---------------------------------------------------------------- bundle
+
+
+def run_config_bundle(
+    config_dir: str = "",
+    files: Sequence[str] = (),
+    setup: str = "",
+    subject: str = "",
+    task: str = "",
+    task_mode: str = "",
+    output: str = "",
+    **_: Any,
+) -> None:
+    """``msw config bundle``: write the source bundle of one run
+    (:mod:`~murineshiftwork.logic.bundle`)."""
+    from pathlib import Path
+
+    from murineshiftwork.logic.bundle import BundleError, dump, make_bundle
+
+    if not setup or not task or not output:
+        raise ConfigCommandError("give the run and the file: --setup S -t T -o FILE")
+    config = _config(config_dir, files, need_aliases=True)
+    resolution = _resolution(config, setup, subject, task, task_mode, ())
+    run = {"setup": setup, "task": task}
+    if resolution.run.subject is not None:
+        run["subject"] = subject
+    if task_mode:
+        run["mode"] = task_mode
+    try:
+        doc = make_bundle(config, resolution, run)
+    except BundleError as exc:
+        raise ConfigCommandError(str(exc)) from exc
+    path = Path(output)
+    if path.exists():
+        raise ConfigCommandError(f"{path} exists; choose another file")
+    path.write_text(dump(doc), encoding="utf-8")
+    kinds: dict[str, int] = {}
+    for entry in doc["entries"]:
+        kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
+    counts = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items()))
+    print(
+        f"wrote {path}: {counts}, the alias table"
+        + (" and map" if "map" in doc else "")
+    )

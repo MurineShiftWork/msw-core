@@ -1,0 +1,147 @@
+"""A run's config in one file: the source bundle ``msw config bundle`` writes and
+``msw run -f`` reads.
+
+It holds what a run of one setup, subject, task and mode reads from the config, and
+nothing else, each part with the sha256 of its bytes:
+
+- ``entries``: the files the run needs (``contributing_files``: every file a value
+  in force or a value it replaced came from, the tasks and procedures its owners'
+  overlays name, every file holding the subject's state) as ``{label, kind, sha256,
+  text}``, with the tree's labels (``machines/rig-a.yaml``, ``state/...``,
+  ``cli:-f[0]:...``), and the files its devices reference (``kind: reference``);
+- ``aliases`` and ``map``: the migration's alias table and map;
+- ``source``: the tree's revision and whether it was dirty, which the run records.
+
+A run from a bundle loads exactly these texts (``load_bundle``; a text that does not
+match its sha256 is refused), so it resolves as the run from the tree would and
+gives the same payload hash. It has no tree: state updates are returned, not
+written (``state_write: return``), as an agent's run returns them. This is the
+offline form of a request carrying its config.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import yaml
+
+from murineshiftwork.logic.config_source import BUNDLE_VERSION
+
+VERSION: Final = 1
+
+
+class BundleError(ValueError):
+    """A bundle cannot be written or read (one line)."""
+
+
+def _part(data: bytes) -> dict[str, str]:
+    return {"sha256": hashlib.sha256(data).hexdigest(), "text": data.decode("utf-8")}
+
+
+def make_bundle(config: Any, resolution: Any, run: dict[str, Any]) -> dict[str, Any]:
+    """The bundle of one resolved run of ``config`` (a ``run_v3.V3Config``).
+
+    Raises:
+        BundleError: an ``-f`` file references a file (it would be read from beside
+            the bundle), or the config has no alias table.
+    """
+    from murineshiftwork.config.layered import bundle_entries, referenced_files
+    from murineshiftwork.config.layered_resolve import contributing_files
+
+    loaded = config.bridge.loaded
+    references = referenced_files(loaded)
+    outside = [r for r in references if Path(r).is_absolute()]
+    if outside:
+        raise BundleError(
+            f"{outside[0]}: a file an -f file references cannot be bundled; put the "
+            "-f file's devices in the tree"
+        )
+    only = contributing_files(resolution, loaded)
+    entries = bundle_entries(
+        config.root,
+        [f.path for f in config.files],
+        references=[r for r in references if r in only],
+        only=only,
+    )
+    if not config.migrate["aliases"]:
+        raise BundleError("no alias table to bundle (.msw/aliases.yaml or -f)")
+    source = loaded.source
+    doc: dict[str, Any] = {
+        BUNDLE_VERSION: VERSION,
+        "run": run,
+        "source": {
+            "kind": source.kind,
+            "revision": source.revision,
+            "dirty": source.dirty,
+        },
+        "aliases": _part(Path(config.migrate["aliases"]).read_bytes()),
+    }
+    if config.migrate["map"]:
+        doc["map"] = _part(Path(config.migrate["map"]).read_bytes())
+    doc["entries"] = entries
+    return doc
+
+
+def dump(doc: dict[str, Any]) -> str:
+    """The bundle as YAML text (block style, texts as literal blocks)."""
+
+    class _Dumper(yaml.SafeDumper):
+        pass
+
+    def text(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+        style = "|" if "\n" in value and not value.startswith((" ", "﻿")) else None
+        return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+    _Dumper.add_representer(str, text)
+    return yaml.dump(doc, Dumper=_Dumper, sort_keys=False, allow_unicode=True)
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """A bundle read back."""
+
+    entries: list[dict[str, str]]
+    aliases: bytes
+    map_text: bytes
+    source: Any
+
+
+def _checked(doc: dict[str, Any], key: str, where: Path) -> bytes:
+    part = doc.get(key)
+    if part is None:
+        return b""
+    data = str(part.get("text", "")).encode("utf-8")
+    if hashlib.sha256(data).hexdigest() != part.get("sha256"):
+        raise BundleError(f"{where}: {key}: text does not match its sha256")
+    return data
+
+
+def read_bundle(path: Path) -> Bundle:
+    """Read a bundle file.
+
+    Raises:
+        BundleError: another version, no alias table, or a part that does not match
+            its sha256 (an entry's is checked by ``load_bundle``).
+    """
+    from murineshiftwork.config import RunSource
+
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if doc.get(BUNDLE_VERSION) != VERSION:
+        raise BundleError(
+            f"{path}: bundle_version {doc.get(BUNDLE_VERSION)!r}; this msw reads {VERSION}"
+        )
+    aliases = _checked(doc, "aliases", path)
+    if not aliases:
+        raise BundleError(f"{path}: no alias table")
+    source = doc.get("source") or {}
+    return Bundle(
+        entries=list(doc.get("entries") or []),
+        aliases=aliases,
+        map_text=_checked(doc, "map", path),
+        source=RunSource(
+            kind="bundle", revision=source.get("revision"), dirty=source.get("dirty")
+        ),
+    )
