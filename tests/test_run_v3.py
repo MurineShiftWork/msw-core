@@ -274,7 +274,18 @@ _TABLE = {
     },
     "tasks": {
         "t": {"moved": ["n_max_trials", "stop.max_trials.value"]},
-        "flush": {"procedure": "flush", "procedure_moved": ["N_FLUSH_CYCLES"]},
+        "flush": {
+            "procedure": "flush",
+            "procedure_moved": ["N_FLUSH_CYCLES"],
+            "keys": {
+                "VALVE_NUMBERS": {
+                    "status": "renamed",
+                    "to": "procedures.flush.settings.valves",
+                    "levels": "modes",
+                    "bind": {"rule": "box_valves"},
+                }
+            },
+        },
     },
 }
 
@@ -635,12 +646,61 @@ def test_a_typo_in_a_schema_3_path_is_hinted_with_a_schema_3_path() -> None:
     assert line.endswith("nearest: stop.max_trials.value")
 
 
-def _typed_bridge(settings: dict, procedure: bool = False) -> Any:
+def _typed_bridge(
+    settings: dict, procedure: bool = False, modes: dict | None = None
+) -> Any:
     bridge = _bridge()
     bridge.packages = {
-        "flush" if procedure else "t": SimpleNamespace(settings=settings)
+        "flush" if procedure else "t": SimpleNamespace(
+            settings=settings, modes=modes or {}
+        )
     }
     return bridge
+
+
+def test_a_flush_valve_list_is_a_run_value_of_the_procedure() -> None:
+    """VALVE_NUMBERS is carried from modes only (the box's valves otherwise); a run's
+    -ts sets it as a mode does."""
+    for item in ("VALVE_NUMBERS=[3,1]", "VALVE_NUMBERS=3,1"):
+        valves = _overrides("flush", item)["procedures"]["flush"]["valves"]
+        assert list(valves) == [3, 1]
+
+
+def test_a_flush_valve_list_of_the_wrong_kind_is_refused() -> None:
+    bridge = _typed_bridge(
+        {"cycles": 1}, procedure=True, modes={"fill": {"valves": [2, 1, 6]}}
+    )
+    for value in (3, "abc", [1, "x"]):
+        request = SimpleNamespace(
+            overrides={"procedures": {"flush": {"valves": value}}}
+        )
+        with pytest.raises(run_v3.RunV3Error) as info:
+            run_v3.check_set_types(bridge, "flush", request)
+        assert str(info.value) == (
+            f"-ts settings.procedures.flush.valves={value!r}: a list of numbers "
+            "expected (the task's mode 'fill' has [2, 1, 6])"
+        )
+    request = SimpleNamespace(overrides={"procedures": {"flush": {"valves": [7]}}})
+    run_v3.check_set_types(bridge, "flush", request)
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (
+            "settings.procedures.flush.settings.valves=[6,2]",
+            "procedures.flush.valves=[6,2]",
+        ),
+        ("procedures.flush.settings.valves=[6,2]", "procedures.flush.valves=[6,2]"),
+        ("tasks.t.settings.stop.enabled=true", "tasks.t.stop.enabled=true"),
+        ("settings.tasks.t.x=1", "tasks.t.x=1"),
+        ("valves=[6,2]", "valves=[6,2]"),
+    ],
+)
+def test_a_path_as_the_config_writes_it_is_the_settings_path(
+    item: str, expected: str
+) -> None:
+    assert run_v3._without_settings_root(item) == expected
 
 
 @pytest.mark.parametrize(
