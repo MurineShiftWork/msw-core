@@ -13,6 +13,12 @@ subject state to the v2 branch), so the newer state wins, decided per piece:
 - **Valve calibrations:** per valve, by ``measured_at``; on a tie the tree's. The tree's
   calibration is the one a run would load: ``state/machines.<m>.yaml`` over a
   calibration an older migration left in ``machines/<m>.yaml``.
+- **Inferred substances:** a v2 calibration records no substance, so migrate labels it
+  with its port's reward substance and marks it ``provenance.source: migrated``. A kept
+  calibration with that mark takes the substance the map's port line names now
+  (a map that corrects the reward substance relabels it). A calibration a run
+  measured (``source: procedure``, the substance it ran with) or one entered by hand
+  (``manual``) keeps its substance.
 
 Naive v2 timestamps are read in the map's ``calibration_timezone``. A tree subject no
 v2 subject file defines keeps its state (the loader ignores it until a file defines
@@ -211,12 +217,18 @@ def _carry_calibrations(plan: Plan, tree: TreeState, tz: ZoneInfo | None) -> lis
     lines: list[str] = []
     files = plan.files
     declared: set[tuple[str, str, str]] = set()
+    substances: dict[tuple[str, str, str], str] = {}
     for rel, doc in files.items():
         if rel.startswith("machines/"):
             for m_name, machine in (doc.get("machines") or {}).items():
                 for b_name, box in (machine.get("boxes") or {}).items():
                     for number in box.get("valves") or {}:
                         declared.add((m_name, b_name, str(number)))
+                    for number, port in (box.get("ports") or {}).items():
+                        reward = (port or {}).get("reward") or {}
+                        if reward.get("substance"):
+                            valve_key = (m_name, b_name, str(number))
+                            substances[valve_key] = reward["substance"]
     for (m_name, b_name, number), (cal, rel) in sorted(tree.calibrations.items()):
         where = f"{m_name}/{b_name} valve {number}"
         if (m_name, b_name, number) not in declared:
@@ -242,6 +254,17 @@ def _carry_calibrations(plan: Plan, tree: TreeState, tz: ZoneInfo | None) -> lis
                 f"calibration {where}: v2 newer ({_iso(t_v2)} over {_iso(t_tree)})"
             )
             continue
+        line = substances.get((m_name, b_name, number))
+        if (
+            line
+            and (cal.get("provenance") or {}).get("source") == "migrated"
+            and cal.get("substance") != line
+        ):
+            lines.append(
+                f"calibration {where}: substance {cal.get('substance')!r} relabelled "
+                f"{line!r} (inferred by migrate from the port line)"
+            )
+            cal = {**cal, "substance": line}
         if ours != cal:
             lines.append(f"calibration {where}: tree kept ({_iso(t_tree)}, {rel})")
         valves[key] = {"calibration": cal}
