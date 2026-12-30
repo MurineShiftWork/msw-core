@@ -14,7 +14,6 @@ import pytest
 import yaml
 
 from murineshiftwork.cli import post
-from murineshiftwork.cli.config import run_config_upgrade
 from murineshiftwork.cli.execute import (
     run_init,
 )
@@ -263,87 +262,5 @@ def test_init_configs_unknown_task_is_skipped(fake_tasks, tmp_path, capsys):
 def test_init_configs_without_config_dir_exits_1(fake_tasks, machine_cfg, capsys):
     with pytest.raises(SystemExit) as info:
         run_tasks_init_configs()
-    assert info.value.code == 1
-    assert "config_dir not set" in capsys.readouterr().err
-
-
-# config upgrade
-
-
-def _overlay(cfg: Path, name: str, content: dict) -> Path:
-    p = cfg / "tasks" / name / "task.yaml"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(content))
-    return p
-
-
-def test_upgrade_adds_missing_keys_and_keeps_user_values(fake_tasks, tmp_path):
-    p = _overlay(
-        tmp_path, "demo_sequence", {"default": {}, "mode": {"fast": {"iti": 7}}}
-    )
-    run_config_upgrade(
-        kind="task", name="demo_sequence", config_dir=str(tmp_path), yes=True
-    )
-    merged = yaml.safe_load(p.read_text())
-    assert merged["default"]["iti"] == 1.0
-    assert merged["mode"]["fast"]["iti"] == 7
-    assert len(list(p.parent.glob("task.yaml.bak.*"))) == 1
-
-
-def test_upgrade_dry_run_writes_nothing(fake_tasks, tmp_path, capsys):
-    p = _overlay(tmp_path, "demo_sequence", {"default": {}})
-    before = p.read_text()
-    run_config_upgrade(
-        kind="task", name="demo_sequence", config_dir=str(tmp_path), dry_run=True
-    )
-    assert p.read_text() == before
-    assert "would update 1 overlay" in capsys.readouterr().out
-
-
-def test_upgrade_declined_prompt_changes_nothing(
-    fake_tasks, tmp_path, monkeypatch, capsys
-):
-    p = _overlay(tmp_path, "demo_sequence", {"default": {}})
-    before = p.read_text()
-    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
-    run_config_upgrade(kind="task", name="demo_sequence", config_dir=str(tmp_path))
-    assert p.read_text() == before
-    assert "updated 0 overlay" in capsys.readouterr().out
-
-
-def test_upgrade_up_to_date_overlay_is_left_alone(fake_tasks, tmp_path, capsys):
-    bundled = yaml.safe_load((fake_tasks["demo_sequence"] / "task.yaml").read_text())
-    p = _overlay(tmp_path, "demo_sequence", bundled)
-    run_config_upgrade(
-        kind="task", name="demo_sequence", config_dir=str(tmp_path), yes=True
-    )
-    assert yaml.safe_load(p.read_text()) == bundled
-    assert "up to date" in capsys.readouterr().out
-    assert list(p.parent.glob("*.bak.*")) == []
-
-
-def test_upgrade_all_without_overlays_reports_none(fake_tasks, tmp_path, capsys):
-    run_config_upgrade(all=True, config_dir=str(tmp_path))
-    assert "No task overlays found" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("kind", ["setup", "subject"])
-def test_upgrade_setup_and_subject_exit_2(tmp_path, capsys, kind):
-    with pytest.raises(SystemExit) as info:
-        run_config_upgrade(kind=kind, name="x", config_dir=str(tmp_path))
-    assert info.value.code == 2
-    assert "not implemented" in capsys.readouterr().err
-
-
-def test_upgrade_without_kind_prints_usage_and_exits_2(tmp_path, capsys):
-    with pytest.raises(SystemExit) as info:
-        run_config_upgrade(config_dir=str(tmp_path))
-    assert info.value.code == 2
-    assert "Usage" in capsys.readouterr().err
-
-
-def test_upgrade_without_config_dir_exits_1(machine_cfg, capsys):
-    with pytest.raises(SystemExit) as info:
-        run_config_upgrade(kind="task", name="x")
     assert info.value.code == 1
     assert "config_dir not set" in capsys.readouterr().err

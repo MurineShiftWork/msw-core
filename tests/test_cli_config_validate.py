@@ -9,7 +9,6 @@ import pytest
 import yaml
 
 from murineshiftwork.cli.config_validate import config_validate
-from murineshiftwork.cli.parser import parse_args
 from murineshiftwork.logic.config import SUBJECT_CONFIG_SCHEMA_VERSION
 
 
@@ -182,11 +181,3 @@ def test_text_output(cfg, capsys):
     out = capsys.readouterr().out
     assert "error    setup    bad" in out and "ok       setup    rig" in out
     assert "2 file(s): 1 with errors, 0 with warnings only" in out
-
-
-def test_parser():
-    args = parse_args(["config", "validate", "--setup", "rig", "--subjects", "--json"])
-    assert args["setup"] == "rig" and args["subjects"] and args["as_json"]
-    assert not args["check_ports"] and not args["strict"]
-    with pytest.raises(SystemExit):
-        parse_args(["config", "validate", "--setup", "rig", "--all"])

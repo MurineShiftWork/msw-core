@@ -254,7 +254,7 @@ def _refuse_outdated_subject_config(config_dir: str, subject: str) -> None:
         f"\n\n\tSubject config {path} has schema_version "
         f"{version or 'missing'}; this software needs "
         f"{SUBJECT_CONFIG_SCHEMA_VERSION}.\n"
-        f"\tMigrate it first: msw config migrate-subjects\n"
+        f"\tMigrate the tree to schema 3: msw config migrate\n"
     )
 
 

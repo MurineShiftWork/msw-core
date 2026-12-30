@@ -141,8 +141,9 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     )
     if isinstance(exc, refused):
         return "refused"
-    run = args_dict.get("command") == "run"
-    return "refused" if run and isinstance(exc, _refusals()) else None
+    # a run, and the config commands that load the config as a run does
+    reads = args_dict.get("command") in ("run", "config")
+    return "refused" if reads and isinstance(exc, _refusals()) else None
 
 
 def _missing_package(exc: BaseException) -> str | None:
@@ -175,8 +176,6 @@ _V2_ONLY: dict[str, frozenset[str] | None] = {
     "setup": None,
     "subject": None,
     "doctor": None,
-    "config": frozenset({"show", "upgrade", "migrate-subjects", "validate"}),
-    "configs": None,
     "tasks": frozenset({"list", "modes", "init-configs"}),
 }
 #: of those, the commands that also work without any config dir (installed
@@ -190,6 +189,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "cameras": frozenset({"check", "reset"}),
     "action": None,
     "calibration": None,
+    "config": frozenset({"validate", "show", "where"}),
 }
 
 

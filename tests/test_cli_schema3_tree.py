@@ -63,14 +63,9 @@ V2_ONLY = [
     ["setup", "create", "setup-y"],
     ["setup", "rename", "setup-x", "--new-name", "setup-y"],
     ["setup", "list"],
-    ["config", "upgrade", "--all", "--yes"],
-    ["config", "migrate-subjects"],
-    ["config", "validate"],
-    ["config", "show", "setup", "setup-x"],
     ["tasks", "init-configs"],
     ["tasks", "list"],
     ["tasks", "modes", "sequence"],
-    ["configs", "archive", "subjects/s001_m0001.yaml"],
     ["doctor", "--setup", "setup-x", "--skip-hardware"],
 ]
 
@@ -110,6 +105,9 @@ def v2_tree(tmp_path: Path) -> Path:
         ["cameras", "reset", "--setup", "setup-x"],
         ["action", "bpod", "valve_pulse", "--setup", "setup-x"],
         ["calibration", "plot"],
+        ["config", "validate"],
+        ["config", "show", "--setup", "setup-x"],
+        ["config", "where", "barcode"],
     ],
     ids=lambda argv: " ".join(argv[:2]),
 )
