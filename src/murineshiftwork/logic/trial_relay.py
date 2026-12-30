@@ -18,7 +18,7 @@ Standard library only, so the rig needs nothing beyond this package to relay. Th
 
 Where it sends (:func:`relay_target`):
 
-- a schema 3 run (``--v3``): the bound service ``logagent``, ``url`` and ``token``,
+- a schema 3 run: the bound service ``logagent``, ``url`` and ``token``,
   both from this host (host file ``services.logagent``, ``--host-set`` for the URL;
   the token as ``{secret: <name>}``). The v2 machine config is not read.
 - a v2 run: the machine config's ``logagent_api_url`` and ``logagent_api_token`` (see

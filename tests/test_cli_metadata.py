@@ -1,4 +1,4 @@
-"""`-m/--meta` reaches the acquisition manifest; `--setup` is a run argument, not metadata."""
+"""`--meta` reaches the acquisition manifest; `--setup` is a run argument, not metadata."""
 
 import logging
 
@@ -16,13 +16,13 @@ def _metadata(argv):
 
 def test_meta_keys_and_experimenter_are_collected():
     md = _metadata(
-        ["run", "-m", "phase=presleep", "cohort=1", "--meta-experimenter", "ab"]
+        ["run", "--meta", "phase=presleep", "cohort=1", "--meta-experimenter", "ab"]
     )
     assert md == {"phase": "presleep", "cohort": "1", "experimenter": "ab"}
 
 
 def test_setup_is_not_metadata():
-    args = parse_args(["run", "--setup", "rig-a", "-m", "phase=task"])
+    args = parse_args(["run", "--setup", "rig-a", "--meta", "phase=task"])
     assert args["setup"] == "rig-a"
     assert _evaluate_metadata(args)["metadata"] == {"phase": "task"}
 

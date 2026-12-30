@@ -55,7 +55,8 @@ def test_run_cli_logs_errors_raised_while_evaluating_run_args(monkeypatch, caplo
     monkeypatch.setattr(cli, "patch_logging_levels", lambda: None)
     monkeypatch.setattr(cli, "patch_user_settings", lambda: None)
     monkeypatch.setattr(cli, "_print_run_banner", lambda: None)
-    monkeypatch.setattr(cli, "evaluate_args", _preflight_fails)
+    monkeypatch.setattr(cli, "_check_config_tree", lambda args_dict: None)
+    monkeypatch.setattr(cli, "evaluate_args_v3", _preflight_fails)
     monkeypatch.setattr(cli, "parse_args", lambda args: {"command": "run"})
 
     with pytest.raises(SystemExit):

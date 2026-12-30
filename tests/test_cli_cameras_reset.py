@@ -106,12 +106,17 @@ def backends(monkeypatch):
 
 @pytest.fixture
 def config_dir(tmp_path, monkeypatch):
-    (tmp_path / "setups").mkdir()
+    """A stand-in schema 3 config whose setup ``rig`` has a video group and an RCE
+    group with its config relative to the tree; ``write_setup`` replaces them."""
+    from murineshiftwork.logic import config_source, run_v3
+    from murineshiftwork.logic.config.models import CameraGroup
+
     (tmp_path / "ensemble.yaml").write_text("agents: []\n")
     monkeypatch.setenv("MSW_DATA_DIR", str(tmp_path / "data"))
-    write_setup(
-        tmp_path,
-        [
+    state = SimpleNamespace(
+        root=tmp_path,
+        asked=[],
+        groups=[
             {"name": "behaviour", "backend": "flir_bonsai", "units": [{"name": "top"}]},
             {
                 "name": "pupil",
@@ -121,13 +126,31 @@ def config_dir(tmp_path, monkeypatch):
             },
         ],
     )
-    return tmp_path
+
+    class FakeV3:
+        root = tmp_path
+
+        @classmethod
+        def from_source(cls, source):
+            state.asked.append(source)
+            return cls()
+
+        def setup_check(self, setup, **kw):
+            if setup != "rig":
+                raise run_v3.RunV3Error(f"no setup {setup!r} in the config")
+            groups = [CameraGroup(**g) for g in state.groups]
+            return groups, SimpleNamespace(paths={}, host_set={})
+
+    def source(config_dir="", files=(), **kw):
+        return SimpleNamespace(config_dir=config_dir, files=list(files), **kw)
+
+    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
+    monkeypatch.setattr(config_source, "config_source", source)
+    return state
 
 
-def write_setup(config_dir, cameras) -> None:
-    (config_dir / "setups" / "rig.yaml").write_text(
-        yaml.safe_dump({"name": "rig", "cameras": cameras})
-    )
+def write_setup(config, cameras) -> None:
+    config.groups = cameras
 
 
 def all_closed():
@@ -135,7 +158,7 @@ def all_closed():
 
 
 def test_reset_ok(config_dir, capsys):
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 0
+    assert reset_cameras("rig") == 0
     out = capsys.readouterr().out
     assert "no reset" in out and "stopped" in out
     assert "2/2 camera(s) reset; no reset: behaviour" in out
@@ -162,7 +185,7 @@ def test_reset_clears_a_dead_session_lock(config_dir, capsys, monkeypatch):
 
     path = _write_lock(999999)
     monkeypatch.setattr(session_lock, "pid_alive", lambda pid: False)
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 0
+    assert reset_cameras("rig") == 0
     assert not path.exists()
     assert "removed the lock of a dead session (pid 999999" in capsys.readouterr().out
 
@@ -171,7 +194,7 @@ def test_reset_keeps_a_live_session_lock(config_dir, capsys):
     import os
 
     path = _write_lock(os.getppid())
-    assert reset_cameras("rig", config_dir=str(config_dir), as_json=True) == 0
+    assert reset_cameras("rig", as_json=True) == 0
     assert path.exists()
     assert json.loads(capsys.readouterr().out)["stale_lock_cleared"] is False
 
@@ -182,13 +205,13 @@ def test_failed_reset_keeps_a_dead_session_lock(config_dir, monkeypatch):
     path = _write_lock(999999)
     monkeypatch.setattr(session_lock, "pid_alive", lambda pid: False)
     ResetBackend.fail = {"body"}
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 1
+    assert reset_cameras("rig") == 1
     assert path.exists()
 
 
 def test_failed_unit_exits_1(config_dir, capsys):
     ResetBackend.fail = {"body"}
-    assert reset_cameras("rig", config_dir=str(config_dir), as_json=True) == 1
+    assert reset_cameras("rig", as_json=True) == 1
     data = json.loads(capsys.readouterr().out)
     pupil = next(g for g in data["groups"] if g["name"] == "pupil")
     assert pupil["result"] == "failed"
@@ -200,7 +223,7 @@ def test_failed_unit_exits_1(config_dir, capsys):
 
 def test_backend_raising_exits_1(config_dir, capsys):
     ResetBackend.explode = True
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 1
+    assert reset_cameras("rig") == 1
     assert "OSError: pi unreachable" in capsys.readouterr().out
     assert all_closed()
 
@@ -218,7 +241,7 @@ def test_one_group_config_error_still_resets_the_others(config_dir, capsys):
             },
         ],
     )
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 2
+    assert reset_cameras("rig") == 2
     out = capsys.readouterr().out
     assert "config error" in out and "bad settings" in out
     assert "1/1 camera(s) reset" in out
@@ -226,13 +249,13 @@ def test_one_group_config_error_still_resets_the_others(config_dir, capsys):
 
 
 def test_unknown_setup_exits_2(config_dir, capsys):
-    assert reset_cameras("other", config_dir=str(config_dir)) == 2
-    assert "no setup config" in capsys.readouterr().err
+    assert reset_cameras("other") == 2
+    assert "no setup 'other' in the config" in capsys.readouterr().err
 
 
 def test_old_plugin_api_exits_2(config_dir, capsys, monkeypatch):
     monkeypatch.delattr(camera_api, "ResettableCameraBackend", raising=False)
-    assert reset_cameras("rig", config_dir=str(config_dir)) == 2
+    assert reset_cameras("rig") == 2
     assert "msw-plugin-api" in capsys.readouterr().err
     assert PlainBackend.instances == []
 
@@ -281,72 +304,19 @@ def test_group_reports_cover_every_outcome(monkeypatch):
     assert camera_reset.reset_camera_groups(groups, backend_loader=load) == {}
 
 
-# --- schema 3 ---
-
-
-@pytest.fixture
-def v3_tree(tmp_path, monkeypatch):
-    """A stand-in V3Config whose setup has the same two groups, with the RCE
-    config relative to the tree."""
-    from murineshiftwork.logic import run_v3
-    from murineshiftwork.logic.config.models import CameraGroup
-
-    (tmp_path / "ensemble.yaml").write_text("agents: []\n")
-    asked: list[str] = []
-
-    class FakeV3:
-        def __init__(self, root, migrate, extra_files=()):
-            self.root = tmp_path
-            asked.append(f"migrate:{migrate}")
-
-        def setup_check(self, setup, **kw):
-            asked.append(setup)
-            if setup != "rig":
-                raise run_v3.RunV3Error(f"no setup {setup!r}")
-            groups = [
-                CameraGroup(
-                    name="behaviour", backend="flir_bonsai", units=[{"name": "top"}]
-                ),
-                CameraGroup(
-                    name="pupil",
-                    backend="rce",
-                    units=[{"name": "eye"}],
-                    settings={"config": "ensemble.yaml"},
-                ),
-            ]
-            return groups, SimpleNamespace(paths={}, host_set={})
-
-    monkeypatch.setattr(run_v3, "V3Config", FakeV3)
-    monkeypatch.delenv("MSW_V3_MIGRATE", raising=False)
-    return asked
-
-
-V3 = {"config_v3": "tree", "v3_migrate": "tree/migrate/v3", "v3_files": []}
-
-
-def test_v3_resets_every_camera_of_the_setup(v3_tree, capsys):
-    assert reset_cameras("rig", v3=V3) == 0
-    assert v3_tree == ["migrate:tree/migrate/v3", "rig"]
-    assert "1/1 camera(s) reset; no reset: behaviour" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    ("setup", "v3", "kw", "message"),
-    [
-        ("rig", {**V3, "v3_migrate": None}, {}, "--v3-migrate is required"),
-        ("rig", V3, {"config_dir": "v2"}, "-cd not taken with --v3"),
-        ("other", V3, {}, "no setup 'other'"),
-    ],
-    ids=["no-migrate", "with-cd", "unknown-setup"],
-)
-def test_v3_config_errors_exit_2(v3_tree, capsys, setup, v3, kw, message):
-    assert reset_cameras(setup, as_json=True, v3=v3, **kw) == 2
-    assert message in json.loads(capsys.readouterr().out)["error"]
-
-
-def test_the_cli_takes_the_v3_options():
-    args = parse_args(
-        ["cameras", "reset", "--setup", "rig", "--v3", "t", "--v3-migrate", "m"]
+def test_the_config_reaches_the_config_source(config_dir):
+    given = {"config_dir": "tree", "files": ["a.yaml"], "host_set": []}
+    assert reset_cameras("rig", config=given) == 0
+    [source] = config_dir.asked
+    assert (source.config_dir, source.files, source.need_aliases) == (
+        "tree",
+        ["a.yaml"],
+        False,
     )
-    args = args if isinstance(args, dict) else vars(args)
-    assert (args["config_v3"], args["v3_migrate"]) == ("t", "m")
+
+
+def test_the_cli_takes_the_config_options():
+    args = parse_args(
+        ["cameras", "reset", "--setup", "rig", "-cd", "t", "-f", "a.yaml"]
+    )
+    assert (args["config_dir"], args["files"]) == ("t", ["a.yaml"])

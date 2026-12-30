@@ -22,8 +22,6 @@ from murineshiftwork.cli.config_validate import run_config_validate
 from murineshiftwork.cli.configs import run_configs_archive
 from murineshiftwork.cli.defaults import (
     available_tasks,
-    default_config_dir,
-    default_out_path,
 )
 from murineshiftwork.cli.doctor import run_doctor
 from murineshiftwork.cli.execute import (
@@ -59,14 +57,21 @@ def _add_session_args(parser):
         "--subject",
         type=str,
         default="_test_subject",
-        help="Subject name",
+        help="Subject name, as defined in the config (subjects.<name>)",
     )
     g.add_argument(
         "-t",
         "--task",
         type=str,
         default="",
-        help="Task name or unique substring of task name",
+        help="Task name or unique substring of an installed task's name",
+    )
+    g.add_argument(
+        "--setup",
+        type=str,
+        default="",
+        help="Setup name, as defined in the config (setups.<name>); its machine must "
+        "be this host's (the host file's machine)",
     )
     g.add_argument(
         "-o",
@@ -74,7 +79,7 @@ def _add_session_args(parser):
         type=str,
         default="",
         dest="out_path",
-        help=f"Output directory for session data (default: from machine config; currently: {default_out_path or '~/data'})",
+        help="Data dir for this run (default: the host file's paths.data)",
     )
     g.add_argument(
         "--link-to",
@@ -102,12 +107,11 @@ def _add_session_args(parser):
         dest="host_flag",
         type=str,
         default="",
-        metavar="TYPE[:URL]",
+        metavar="TYPE",
         help=(
             "Attach to a host acquisition system and nest this session inside it. "
-            "TYPE is the backend name (e.g. openephys). "
-            "URL overrides the address from the setup YAML or machine config. "
-            "Examples: --host openephys  |  --host openephys:10.0.10.111"
+            "TYPE is the backend name (e.g. openephys); its address is the host "
+            "file's services.<TYPE>.url (or --host-set services.<TYPE>.url=URL)."
         ),
     )
     g.add_argument(
@@ -129,186 +133,59 @@ def _add_session_args(parser):
         help=(
             "What a camera failing at preflight or start does to this run: 'raise' "
             "stops the cameras and aborts, 'continue' records the failure and runs "
-            "on. Default: the setup's camera_failure (raise when unset)."
+            "on. Default: the config's settings.cameras.failure (raise when unset)."
         ),
     )
 
 
-def _add_config_args(parser):
-    g = parser.add_argument_group("Configuration")
+def _add_config_args(parser, *, files: bool = True, state: bool = True):
+    """The schema 3 config of a command: the tree, the run's own files, host values."""
+    g = parser.add_argument_group(
+        "Configuration",
+        "The config is a schema 3 config tree (-cd, else the host file's "
+        "paths.config), the run's own files (-f), or both. Every file is read and "
+        "its machines, setups, subjects, tasks and procedures are found by name. "
+        "Host facts (paths, service endpoints, secrets) come from the host file "
+        "(MSW_MACHINE_CONFIG, else ~/.msw-machine.yaml). A v2 config tree is "
+        "refused: run msw config migrate.",
+    )
     g.add_argument(
         "-cd",
         "--config-dir",
         type=str,
         default="",
         dest="config_dir",
-        help=f"Shared config directory containing setups/, subjects/, tasks/ (default: from machine config; currently: {default_config_dir or 'not set'})",
-    )
-    g.add_argument(
-        "-ct",
-        "--config-file-task",
-        type=str,
-        default="task.yaml",
-        dest="config_file_task",
-        help="Task settings file name or path",
-    )
-    g.add_argument(
-        "-cc",
-        "--config-file-camera",
-        type=str,
-        default="camera.rcc.config",
-        dest="config_file_camera",
-        help="Camera settings file name or path",
-    )
-
-
-def _add_hardware_args(parser):
-    g = parser.add_argument_group(
-        "Hardware",
-        description=(
-            "DEPRECATED flags: --port-* will be removed once --device is implemented. "
-            "Prefer --setup <name> which resolves ports from the setup YAML automatically."
-        ),
-    )
-    g.add_argument(
-        "-b",
-        "--port-bpod",
-        type=str,
-        default="/dev/ttyACM0",
-        dest="serial_port_bpod",
-        help="[DEPRECATED: use --device bpod:<path>] Serial port for Bpod",
-    )
-    g.add_argument(
-        "-p",
-        "--port-pulsepal",
-        type=str,
-        default="/dev/ttyACM1",
-        dest="serial_port_pulsepal",
-        help="[DEPRECATED: use --device pulsepal:<path>] Serial port for PulsePal",
-    )
-    g.add_argument(
-        "--port-scale",
-        type=str,
-        default="/dev/ttyACM2",
-        dest="serial_port_scale",
-        help="[DEPRECATED: use --device scale:<path>] Serial port for weighing scale",
-    )
-    g.add_argument(
-        "--port-stage",
-        type=str,
-        default="/dev/ttyUSB0",
-        dest="serial_port_stage",
-        help="[DEPRECATED: use --device stage:<path>] Serial port for stage controller",
-    )
-
-
-def _add_task_mode_args(parser):
-    g = parser.add_argument_group("Task mode")
-    g.add_argument(
-        "--task-mode",
-        dest="task_mode",
-        type=str,
-        default="",
-        help=(
-            "Named preset from task.yaml 'mode:' section, applied to this run only "
-            "(not remembered for the subject). "
-            "Overrides task defaults; overridden by subject YAML and -ts. "
-            "Example: --task-mode probe"
-        ),
-    )
-    g.add_argument(
-        "-ts",
-        "--task-settings",
-        metavar="KEY=VALUE",
-        nargs="+",
-        action="extend",  # -ts a=1 -ts b=2 keeps both
-        dest="task_settings_overrides",
-        default=[],
-        help=(
-            "Task-settings key-value overrides (highest priority). "
-            "Dotted keys set nested settings. "
-            "Example: -ts reward_amount_ul=3 stop.max_trials.value=200. "
-            "With --v3 or --v3-file a key is a schema 3 settings path "
-            "(barcode.bit_duration_s, a task's own reward.amount) or a v2 key of "
-            "the task (converted through the alias table); either is a value of "
-            "this run, above every config level, recorded in run.json "
-            "(request.sets, provenance cli:--set). v2 keys with no schema 3 "
-            "setting are refused"
-        ),
-    )
-
-
-def _add_meta_args(parser):
-    parser.add_argument_group("Setup").add_argument(
-        "--setup",
-        type=str,
-        default="",
-        help="Setup name (must match a YAML in the setups config directory)",
-    )
-    g = parser.add_argument_group("Metadata")
-    g.add_argument(
-        "-m",
-        "--meta",
-        metavar="KEY=VALUE",
-        nargs="+",
-        dest="metadata_list",
-        help="Free-form metadata, recorded in the acquisition manifest. "
-        "Example: -m phase=presleep cohort=1",
-    )
-    g.add_argument(
-        "--meta-experimenter",
-        type=str,
-        default="",
-        dest="experimenter",
-        help="Experimenter name or initials (shorthand for -m experimenter=NAME)",
-    )
-
-
-def _add_v3_args(p):  # type: ignore[no-untyped-def]
-    g = p.add_argument_group(
-        "schema 3 config",
-        "Run from a schema 3 config instead of the v2 config dir: a tree (--v3), "
-        "the run's own files (--v3-file), or both. Every file is read and its "
-        "setups, subjects, tasks and modes are found by name. Host facts (paths, "
-        "service endpoints, secrets) come from the host file (MSW_MACHINE_CONFIG, "
-        "else ~/.msw-machine.yaml); --host-set changes paths and endpoints for one "
-        "run without editing it.",
-    )
-    g.add_argument(
-        "--v3",
-        default=None,
-        dest="config_v3",
-        metavar="ROOT",
-        help="Schema 3 config tree (written by msw config migrate)",
-    )
-    g.add_argument(
-        "--v3-migrate",
-        default=None,
-        dest="v3_migrate",
         metavar="DIR",
-        help="The config repo's migrate/v3 (map.yaml, aliases.yaml); env MSW_V3_MIGRATE",
+        help="Schema 3 config tree (default: the host file's paths.config)",
     )
-    g.add_argument(
-        "--v3-file",
-        action="append",
-        default=[],
-        dest="v3_files",
-        metavar="FILE",
-        help="A schema 3 file of this run (repeatable), loaded after the tree in the "
-        "order given: it may define or override any machine, setup, subject, task "
-        "or procedure, hold the run: section, and carry a subject's state. Without "
-        "--v3 the run's config comes from these files alone",
-    )
-    g.add_argument(
-        "--state-to",
-        choices=("tree", "return"),
-        default=None,
-        dest="state_to",
-        help="Where the run's state updates (subject state, valve calibrations) go: "
-        "tree (the config tree's state/) or return (nothing on disk; the session "
-        "YAML's state_return holds the updated state and its revision). Default: "
-        "the host file's policy.state_write, else tree with --v3, return without",
-    )
+    if files:
+        g.add_argument(
+            "-f",
+            "--file",
+            action="append",
+            default=[],
+            dest="files",
+            metavar="FILE",
+            help="A config file of this run (repeatable), loaded after the tree in "
+            "the order given: it may define or override any machine, setup, subject, "
+            "task or procedure, hold the run: section and carry a subject's state; "
+            "provenance names it cli:-f[n]. Without a tree the config comes from "
+            "these files alone, and one of them must be the alias table (the tree's "
+            ".msw/aliases.yaml). A file that a config file references (a camera "
+            "config) is read relative to the file that names it",
+        )
+    if state:
+        g.add_argument(
+            "--state-to",
+            choices=("tree", "return"),
+            default=None,
+            dest="state_to",
+            help="Where the run's state updates (subject state, valve calibrations) "
+            "go: tree (the config tree's state/) or return (nothing on disk; the "
+            "session YAML's state_return holds the updated state and its revision). "
+            "Default: the host file's policy.state_write, else tree with a tree, "
+            "return without",
+        )
     g.add_argument(
         "--host-set",
         action="append",
@@ -320,6 +197,64 @@ def _add_v3_args(p):  # type: ignore[no-untyped-def]
         "paths.data=/mnt/scratch, services.labwatch.url=URL. Values are strings. "
         "Secrets (token ...) are never taken here: name them in the host file. "
         "bound.json records each key with origin cli:--host-set",
+    )
+
+
+def _add_task_mode_args(parser):
+    g = parser.add_argument_group("Task settings")
+    g.add_argument(
+        "--mode",
+        dest="task_mode",
+        metavar="MODE",
+        type=str,
+        default="",
+        help=(
+            "The task's mode for this run (tasks.<task>.modes.<mode> in any config "
+            "file, or the task package's), or a procedure's preset "
+            "(procedures.<p>.presets.<preset>). A mode sits above the task's "
+            "settings and below the setup, machine and subject overlays and -ts"
+        ),
+    )
+    g.add_argument(
+        "-ts",
+        "--task-settings",
+        metavar="KEY=VALUE",
+        nargs="+",
+        action="extend",  # -ts a=1 -ts b=2 keeps both
+        dest="task_settings_overrides",
+        default=[],
+        help=(
+            "Settings of this run, above every config level (repeatable; later "
+            "wins), recorded in run.json (request.sets, provenance cli:--set). KEY "
+            "is a schema 3 settings path, with or without the leading settings.: a "
+            "core one (barcode.bit_duration_s) or the task's own (reward.amount, "
+            "the same as tasks.<task>.reward.amount); or a key as the task "
+            "package names it (n_max_trials), converted through the alias table. "
+            "A value of the wrong kind, an unknown key and a package key with no "
+            "schema 3 setting are refused. "
+            "Example: -ts stop.max_trials.value=200 -ts barcode.bit_duration_s=0.03"
+        ),
+    )
+
+
+def _add_meta_args(parser):
+    g = parser.add_argument_group("Metadata")
+    g.add_argument(
+        "--meta",
+        metavar="KEY=VALUE",
+        nargs="+",
+        action="extend",
+        dest="metadata_list",
+        default=[],
+        help="Free-form metadata, recorded in the acquisition manifest "
+        "(repeatable). Example: --meta phase=presleep cohort=1",
+    )
+    g.add_argument(
+        "--meta-experimenter",
+        type=str,
+        default="",
+        dest="experimenter",
+        help="Experimenter name or initials (shorthand for --meta experimenter=NAME)",
     )
 
 
@@ -355,8 +290,9 @@ def _add_dev_args(parser):
         action="store_true",
         default=False,
         help=(
-            "Hardware-free simulation mode: uses SimBpod instead of real hardware, "
-            "skips serial port checks and preflight"
+            "Hardware-free run: stand-in Bpod and devices, no cameras, no sound "
+            "device, no host acquisition attach; ports need not exist. The state "
+            "updates are recorded, never applied"
         ),
     )
 
@@ -465,22 +401,69 @@ def make_subparser_subject(sub_parsers):
     p.set_defaults(func=run_subject)
 
 
+#: internal run arguments the runner still reads, without a command-line flag: ports
+#: come from the bound devices, task and camera files from the config
+_RUN_INTERNAL_DEFAULTS = {
+    "serial_port_bpod": "",
+    "serial_port_pulsepal": "",
+    "serial_port_scale": "",
+    "serial_port_stage": "",
+    "config_file_task": "",
+    "config_file_camera": "",
+}
+
+#: ``msw run`` flags that no longer exist, with what replaces them
+REMOVED_RUN_FLAGS = {
+    "--v3": "the tree is -cd DIR, or the host file's paths.config",
+    "--v3-file": "a file of the run is -f FILE",
+    "--v3-migrate": "the alias table ships in the tree (.msw/aliases.yaml); a run "
+    "from files alone takes it as one of its -f files",
+    "--task-mode": "the mode is --mode",
+    "-m": "metadata is --meta",
+    "-b": "ports come from the machine's devices (port_by_path); for one run use "
+    "an -f overlay",
+    "--port-bpod": "ports come from the machine's devices; for one run use an -f "
+    "overlay",
+    "-p": "ports come from the machine's devices; for one run use an -f overlay",
+    "--port-pulsepal": "ports come from the machine's devices; for one run use an -f "
+    "overlay",
+    "--port-scale": "ports come from the machine's devices; for one run use an -f "
+    "overlay",
+    "--port-stage": "ports come from the machine's devices; for one run use an -f "
+    "overlay",
+    "-ct": "task settings come from the config and the task package; for one run "
+    "use -ts or an -f overlay",
+    "--config-file-task": "task settings come from the config and the task package; "
+    "for one run use -ts or an -f overlay",
+    "-cc": "camera configs are referenced by the cameras device in the config",
+    "--config-file-camera": "camera configs are referenced by the cameras device in "
+    "the config",
+}
+
+
 def make_subparser_run(sub_parsers):
     examples = dedent(
         f"""Examples:
-    msw run -t task_name -s subject_name
-    msw run -t task_name -s subject_name -b /dev/ttyACM0 --setup setup-1
-    msw run -t task_name -s subject_name --simulate   (no hardware required)
-    msw run --v3 ROOT --setup setup-x -t task_name -s subject_name \\
-        --host-set paths.data=/mnt/scratch --host-set services.labwatch.url=URL
-        (schema 3 tree; host values for this run only, the host file unchanged)
-    msw run --v3-file config.yaml --v3-file state.yaml --setup setup-x \\
-        -t task_name -s subject_name --v3-migrate DIR
-        (no tree: the config and the subject's state from files; state returned)
+    msw run --setup setup-x -t task_name -s subject_name
+        (the tree from the host file's paths.config)
+    msw run -cd TREE --setup setup-x -t task_name -s subject_name --simulate
+        (another tree; no hardware opened)
+    msw run --setup setup-x -t task_name -s subject_name -f overlay.yaml \\
+        -ts stop.max_trials.value=200 -ts barcode.bit_duration_s=0.03 \\
+        --mode mode_name --meta phase=presleep
+        (the tree, then this run's file, then settings of this run)
+    msw run -f config.yaml -f TREE/.msw/aliases.yaml -f state.yaml \\
+        --setup setup-x -t task_name -s subject_name
+        (no tree: the config, the alias table and the subject's state from
+        files; the state is returned, nothing is written)
+    msw run --setup setup-x -t task_name -s subject_name \\
+        --host-set paths.data=/mnt/scratch
+        (a host value for this run only; the host file unchanged)
 
-Exit codes: 0 completed, 1 failed, 3 completed degraded (video asked for under
-camera_failure=continue, no camera recorded), 4 completed with partial camera loss
-(same, but some cameras recorded and some did not; the log warning names them).
+Exit codes: 0 completed, 1 failed or refused, 3 completed degraded (video asked for
+under camera failure 'continue', no camera recorded), 4 completed with partial camera
+loss (same, but some cameras recorded and some did not; the log warning names them),
+130 stopped (Ctrl+C).
 
 Available tasks:
 {available_tasks}
@@ -488,7 +471,10 @@ Available tasks:
     )
     p = sub_parsers.add_parser(
         "run",
-        description="Run a behavioural task.",
+        description="Run a task or procedure on a setup of this host, from a schema 3 "
+        "config. The run's start log names the config, where the state goes and "
+        "every essential parameter a later level overrode; run.json and bound.json "
+        "in the session folder record the resolved and the bound run.",
         help="Run a task",
         epilog=examples + _CREDIT_EPILOG,
         formatter_class=ArgparseFormatter,
@@ -496,11 +482,9 @@ Available tasks:
     _add_session_args(p)
     _add_config_args(p)
     _add_task_mode_args(p)
-    _add_hardware_args(p)
     _add_meta_args(p)
     _add_dev_args(p)
-    _add_v3_args(p)
-    p.set_defaults(func=run_task)
+    p.set_defaults(func=run_task, **_RUN_INTERNAL_DEFAULTS)
 
 
 def make_subparser_calibration(sub_parsers):
@@ -534,7 +518,7 @@ def make_subparser_calibration(sub_parsers):
         dest="config_dir",
         type=str,
         default="",
-        help="Config directory (default: from machine config)",
+        help="Config tree (default: the host file's paths.config)",
     )
     p.set_defaults(func=run_calibration)
 
@@ -563,7 +547,7 @@ def make_subparser_action(sub_parsers):
         "--setup",
         type=str,
         required=True,
-        help="Setup name (must match a YAML in the setups config directory)",
+        help="Setup name",
     )
     p.add_argument(
         "-cd",
@@ -571,7 +555,7 @@ def make_subparser_action(sub_parsers):
         type=str,
         default="",
         dest="config_dir",
-        help="Config directory (default: from machine config)",
+        help="Config tree (default: the host file's paths.config)",
     )
     p.add_argument(
         "-b",
@@ -659,7 +643,7 @@ def make_subparser_config(sub_parsers):
             Config overlay management.
 
             Commands:
-              msw config show                  Paths + the main machine config
+              msw config show                  Paths + the host file
               msw config show subject <name>   Show a resolved subject/setup/task config
               msw config upgrade task <name>   Add new bundled-default keys to a task overlay
               msw config upgrade --all         Upgrade every task overlay in the config dir
@@ -668,6 +652,9 @@ def make_subparser_config(sub_parsers):
                                                Plan (or write) the schema 3 tree of a v2 tree
               msw config equivalence <v3 dir> <baseline> --map M --aliases A
                                                Compare a migrated tree with a v2 baseline
+
+            On a schema 3 tree only migrate, equivalence, diff and edits run; the
+            others say "not available for schema 3 yet".
 
             User values are preserved; only keys new in the bundled task.yaml are added
             (a timestamped .bak is written first). Use --dry-run to preview.
@@ -1015,7 +1002,7 @@ def make_subparser_cameras(sub_parsers):
         type=str,
         nargs="?",
         default="",
-        help="Setup name (config_dir/setups/<name>.yaml)",
+        help="Setup name, as defined in the config (setups.<name>)",
     )
     pc.add_argument(
         "--setup",
@@ -1038,7 +1025,6 @@ def make_subparser_cameras(sub_parsers):
         dest="as_json",
         help="Print the per-group and per-camera results as JSON",
     )
-    pc.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
     pc.add_argument(
         "-o",
         "--out-path",
@@ -1046,18 +1032,17 @@ def make_subparser_cameras(sub_parsers):
         default="",
         dest="out_path",
         help="Data dir the camera configs are written under, as msw run -o "
-        "(default: as a run picks it: --v3 the host file paths.data, else the v2 "
-        "machine config)",
+        "(default: the host file's paths.data)",
     )
     pc.add_argument(
         "-s",
         "--subject",
         type=str,
         default="",
-        help="With --v3 and --task: the subject whose run is checked "
-        "(default _test_subject); its settings may choose cameras",
+        help="With --task: the subject whose run is checked (default "
+        "_test_subject); its settings may choose cameras",
     )
-    _add_v3_args(pc)
+    _add_config_args(pc, state=False)
     pc.set_defaults(func=run_cameras_check)
 
     pr = sub.add_parser(
@@ -1080,12 +1065,11 @@ def make_subparser_cameras(sub_parsers):
         "--setup",
         type=str,
         required=True,
-        help="Setup name (config_dir/setups/<name>.yaml)",
+        help="Setup name, as defined in the config (setups.<name>)",
     )
     pr.add_argument(
         "--json", action="store_true", dest="as_json", help="Print results as JSON"
     )
-    pr.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
     pr.add_argument(
         "-o",
         "--out-path",
@@ -1093,10 +1077,9 @@ def make_subparser_cameras(sub_parsers):
         default="",
         dest="out_path",
         help="Data dir the camera configs are written under, as msw run -o "
-        "(default: as a run picks it: --v3 the host file paths.data, else the v2 "
-        "machine config)",
+        "(default: the host file's paths.data)",
     )
-    _add_v3_args(pr)
+    _add_config_args(pr, state=False)
     pr.set_defaults(func=run_cameras_reset)
 
 
@@ -1124,7 +1107,7 @@ def make_subparser_doctor(sub_parsers):
         "--setup",
         type=str,
         required=True,
-        help="Setup name (config_dir/setups/<name>.yaml)",
+        help="Setup name",
     )
     p.add_argument(
         "--skip-hardware",

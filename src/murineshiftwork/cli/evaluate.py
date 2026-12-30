@@ -1,5 +1,4 @@
 import logging
-import os
 from pathlib import Path
 
 import yaml
@@ -701,13 +700,14 @@ def _host_unavailable(
     )
 
 
-def _resolve_host_session(args_dict: dict) -> None:
+def _resolve_host_session(args_dict: dict, *, schema3: bool = False) -> None:
     """Attach to a host acquisition session and populate linked_to.
 
     Reads ``--host TYPE[:URL]`` from args_dict.  URL is optional: if omitted,
     the backend-specific address is read from setup YAML or machine config; a
-    schema 3 run takes it from its bound ``services.openephys`` only (the host
-    file or ``--host-set``), never from the v2 machine config.
+    schema 3 run (``schema3``) takes it from its bound ``services.openephys`` only
+    (the host file or ``--host-set``, so bound.json records it) and never has a URL
+    in ``--host`` (:func:`check_v3_args`).
 
     No-op when ``--host`` is absent or the run is simulated.  Does not overwrite ``--link-to`` if already set.
     """
@@ -730,7 +730,7 @@ def _resolve_host_session(args_dict: dict) -> None:
         if setup_config is not None:
             url = getattr(setup_config, "open_ephys_url", "") or ""
             url_source = "setup yaml open_ephys_url" if url else ""
-        v3 = args_dict.get("config_v3") is not None
+        v3 = schema3
         if v3 and url:
             url_source = "host services.openephys.url"
         if not url and not v3:
@@ -888,43 +888,28 @@ def evaluate_args(args_dict=None):
     return args_dict
 
 
-#: ``msw run`` flags a schema 3 run gets from the tree and host file instead
-_V3_IGNORED_FLAGS: tuple[tuple[str, str, object], ...] = (
-    ("-b", "serial_port_bpod", "/dev/ttyACM0"),
-    ("-p", "serial_port_pulsepal", "/dev/ttyACM1"),
-    ("--port-scale", "serial_port_scale", "/dev/ttyACM2"),
-    ("--port-stage", "serial_port_stage", "/dev/ttyUSB0"),
-    ("-cd", "config_dir", ""),
-    ("-ct", "config_file_task", "task.yaml"),
-    ("-cc", "config_file_camera", "camera.rcc.config"),
-)
-
-
 class V3ArgsError(ValueError):
-    """``msw run`` options that a schema 3 run does not take, or takes otherwise."""
+    """``msw run`` options the run does not take, or takes otherwise."""
 
 
 def check_v3_args(args_dict: dict) -> None:
-    """Refuse what ``--v3`` does not take, before anything starts.
+    """Refuse what ``msw run`` does not take, before anything starts.
 
     Subject state and valve calibrations are written as state updates and applied
     to the tree at the end of the run (``logic/state_v3.py``), so any subject and
     the calibration tasks run.
 
     Raises:
-        ValueError: no setup or migrate dir, or a v2 option the run does not take.
+        V3ArgsError: no setup, a URL in ``--host``, or a malformed ``--host-set``.
     """
     if not args_dict.get("setup"):
-        raise V3ArgsError("--setup is required with --v3 or --v3-file")
-    ignored = [
-        flag
-        for flag, key, default in _V3_IGNORED_FLAGS
-        if args_dict.get(key) not in (None, default)
-    ]
-    if ignored:
+        raise V3ArgsError("--setup is required")
+    host_type, host_url = _parse_host_flag(args_dict.get("host_flag") or "")
+    if host_url:
+        # an address given here would not reach bound.json's endpoints
         raise V3ArgsError(
-            f"{', '.join(ignored)} not taken with --v3: ports come from the bound "
-            "devices (host file port_by_path), the config from the tree"
+            f"--host {host_type}:URL is not taken: give --host {host_type} and "
+            f"--host-set services.{host_type}.url=URL"
         )
     from murineshiftwork.logic.bind import HostSetError, parse_host_set
 
@@ -932,32 +917,25 @@ def check_v3_args(args_dict: dict) -> None:
         parse_host_set(args_dict.get("host_set") or [])
     except HostSetError as exc:
         raise V3ArgsError(str(exc).replace("\n", "; ")) from exc
-    if args_dict.get("v3_migrate") is None:
-        args_dict["v3_migrate"] = os.environ.get("MSW_V3_MIGRATE", "")
-    if not args_dict.get("v3_migrate"):
-        raise V3ArgsError(
-            "--v3-migrate is required with --v3 or --v3-file (the config repo's "
-            "migrate/v3)"
-        )
 
 
 def evaluate_args_v3(args_dict: dict) -> dict:
-    """``evaluate_args`` for a schema 3 config (``msw run --v3 ROOT``, or the run's
-    files alone: ``msw run --v3-file F ...``).
+    """``evaluate_args`` for ``msw run``: a schema 3 config tree (``-cd``, else the
+    host file's ``paths.config``), the run's ``-f`` files, or both.
 
     Resolves and binds the run (``logic/run_v3.py``), then fills the same keys
     ``evaluate_args`` fills, from the bound run instead of the v2 files; the v2 code
     derives ports, stage, scale and camera arguments from the setup built from it.
     """
     from murineshiftwork.logic.config.models import SubjectConfig
+    from murineshiftwork.logic.config_source import config_source
     from murineshiftwork.logic.run_v3 import V3Config, data_dir
 
     check_v3_args(args_dict)
-    config = V3Config(
-        args_dict["config_v3"] or None,
-        args_dict["v3_migrate"],
-        extra_files=args_dict.get("v3_files") or [],
+    source = config_source(
+        args_dict.get("config_dir") or "", args_dict.get("files") or []
     )
+    config = V3Config.from_source(source)
     args_dict["host_name"] = get_host_name()
     args_dict["host_ip"] = get_host_ip()
     args_dict["original"] = args_dict.copy()
@@ -996,11 +974,9 @@ def evaluate_args_v3(args_dict: dict) -> dict:
             logging.warning("bind: %s", warning)  # stale valves: v2 warns below
     pkg = config.bridge.packages[args_dict["task"]]
 
-    # v2 code reads files relative to the config dir: the tree, else the first -f
-    # file's directory
-    args_dict["config_dir"] = str(
-        config.root or Path(args_dict["v3_files"][0]).resolve().parent
-    )
+    # v2 code joins a relative file name with the config dir: the tree, else none
+    # (a run from files records each referenced file by its absolute path)
+    args_dict["config_dir"] = str(config.root or "")
     # -o wins, as on v2; then the host file; then the v2 chain, named in a warning
     prepared.data_dir, prepared.data_from = data_dir(
         prepared.bound, args_dict.get("out_path") or ""
@@ -1046,7 +1022,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     patched["valve_s_for_ul"] = valve_s_for_ul
     _resolve_camera_failure(args_dict, prepared.setup)
     _resolve_record_cameras(args_dict, patched)
-    _resolve_host_session(args_dict)
+    _resolve_host_session(args_dict, schema3=True)
     args_dict["v3_prepared"] = prepared
     run_context = RunContext.from_args_dict(args_dict)
     args_dict["run_context"] = run_context

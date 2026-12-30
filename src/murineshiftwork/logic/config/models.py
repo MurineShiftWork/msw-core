@@ -399,9 +399,9 @@ class SetupConfig(BaseModel):
         description=(
             "Mapping of task name to settings overrides applied to every run of that task "
             "on this rig (e.g. record_video for a task only on rigs with cameras for it). "
-            "Sits above the task.yaml defaults and the config_dir overlay, below --task-mode, "
+            "Sits above the task.yaml defaults and the config_dir overlay, below --mode, "
             "the subject's task_overrides, -ts and injected values. A task_mode here is "
-            "rejected: modes are chosen per run with --task-mode."
+            "rejected: modes are chosen per run with --mode."
         ),
     )
 
@@ -442,7 +442,7 @@ class SetupConfig(BaseModel):
             if "task_mode" in overrides:
                 raise ValueError(
                     f"task_overrides.{task}.task_mode is not supported: modes are chosen "
-                    "per run with --task-mode"
+                    "per run with --mode"
                 )
         return {task: dict(overrides or {}) for task, overrides in value.items()}
 
@@ -492,7 +492,7 @@ class SubjectConfig(BaseModel):
             "Mapping of task name to a flat dict of settings overrides applied "
             "on top of the task defaults for this animal only. Operator intent "
             "(human-owned): forced params, stage position, ... A task_mode here is rejected: "
-            "modes are chosen per run with --task-mode."
+            "modes are chosen per run with --mode."
         ),
     )
     task_state: dict[str, dict[str, Any]] = Field(

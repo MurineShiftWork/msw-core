@@ -2,7 +2,7 @@
 
 When a session's process dies, cameras that record on their own hardware (an
 RCE Raspberry Pi) keep recording until told to stop. This command resolves the
-setup's camera groups the way ``msw cameras check`` does, then per group loads
+setup's camera groups from the schema 3 config the way ``msw cameras check`` does, then per group loads
 the backend, ``configure``-s it and, when the backend implements
 ``msw_plugin_api.camera.ResettableCameraBackend``, calls ``reset()``, which ends
 any recording the units hold and reports one ``UnitResult`` per camera. A backend
@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import sys
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 from typing import Any
 
 EXIT_OK = 0
@@ -126,24 +125,15 @@ def _print_table(groups: list[dict[str, Any]]) -> None:
         print("  ".join([*cells, str(row[6])]).rstrip())
 
 
-def _v3_groups(setup: str, v3: dict[str, Any]) -> list[Any]:
-    """Every camera group the setup uses in a schema 3 tree."""
-    from murineshiftwork.cli.cameras import _v3_session
-
-    return list(_v3_session(setup, "", v3).groups)
-
-
 def reset_cameras(
     setup: str,
-    config_dir: str = "",
     as_json: bool = False,
-    v3: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
 ) -> int:
     """Reset every camera group of ``setup`` and print one line per camera.
 
-    ``v3`` holds ``config_v3``, ``v3_migrate``, ``v3_files`` and ``host_set`` to take the
-    groups from a schema 3 tree (every camera the setup uses) instead of the
-    v2 config dir.
+    ``config`` (``config_dir``, ``files``, ``host_set``, ``out_path``) names the
+    schema 3 config; every camera the setup uses is reset.
 
     Returns:
         ``EXIT_OK``, ``EXIT_FAILED`` or ``EXIT_CONFIG_ERROR``.
@@ -152,10 +142,10 @@ def reset_cameras(
     from murineshiftwork.config import ConfigError
     from pydantic import ValidationError
 
-    from murineshiftwork.cli.cameras import _ConfigError, _session
+    from murineshiftwork.cli.cameras import _ConfigError, config_session
     from murineshiftwork.hardware.camera.reset import reset_supported
     from murineshiftwork.logic.bind import BindError
-    from murineshiftwork.logic.machine_config import resolve_config_dir
+    from murineshiftwork.logic.config_source import ConfigSourceError
     from murineshiftwork.logic.run_v3 import RunV3Error
 
     out: dict[str, Any] = {"setup": setup}
@@ -165,21 +155,15 @@ def reset_cameras(
                 f"the installed msw-plugin-api ({_plugin_api_version()}) is too old: "
                 "it has no ResettableCameraBackend; upgrade msw-plugin-api"
             )
-        if v3 and v3.get("config_v3"):
-            if config_dir:
-                raise _ConfigError("-cd not taken with --v3: the config is the tree")
-            groups = _v3_groups(setup, v3)
-        else:
-            if v3 and v3.get("host_set"):
-                raise _ConfigError("--host-set is taken with --v3 only")
-            cfg = resolve_config_dir(cli_override=config_dir)
-            if not cfg or not Path(cfg).is_dir():
-                raise _ConfigError(
-                    "config_dir not set: run 'msw init <config_dir>', set "
-                    "MSW_CONFIG_DIR, or pass -cd"
-                )
-            groups = _session(setup, "", cfg, (v3 or {}).get("out_path") or "").groups
-    except (_ConfigError, CameraConfigError, RunV3Error, ConfigError, BindError) as exc:
+        groups = list(config_session(setup, "", config or {}).groups)
+    except (
+        _ConfigError,
+        CameraConfigError,
+        ConfigSourceError,
+        RunV3Error,
+        ConfigError,
+        BindError,
+    ) as exc:
         return _config_error(out, str(exc), as_json)
     except ValidationError as exc:
         return _config_error(out, f"setup {setup!r}: {exc}", as_json)
@@ -238,19 +222,16 @@ def run_cameras_reset(
     setup: str = "",
     config_dir: str = "",
     as_json: bool = False,
-    config_v3: str | None = None,
-    v3_migrate: str | None = None,
-    v3_files: list[str] | None = None,
+    files: list[str] | None = None,
     host_set: list[str] | None = None,
     out_path: str = "",
     **_: Any,
 ) -> None:
     """Handler for ``msw cameras reset``."""
-    v3 = {
-        "config_v3": config_v3,
-        "v3_migrate": v3_migrate,
-        "v3_files": v3_files,
+    config = {
+        "config_dir": config_dir,
+        "files": files or [],
         "host_set": host_set or [],
         "out_path": out_path,
     }
-    sys.exit(reset_cameras(setup, config_dir=config_dir, as_json=as_json, v3=v3))
+    sys.exit(reset_cameras(setup, as_json=as_json, config=config))

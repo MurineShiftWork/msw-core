@@ -1,8 +1,10 @@
 """``msw cameras check``: preflight the cameras of a setup without starting a run.
 
-The command resolves the camera groups the way a run does (relative ensemble
-paths against the config dir, the run's ``data_dir`` for RCE groups and, with
-``--task``, the task's ``record_video`` and ``record_cameras``), then runs
+The command resolves the camera groups the way a run does, from the schema 3
+config (the tree of ``-cd`` or the host file's ``paths.config``, and the ``-f``
+files): every camera the setup uses or, with ``--task``, the groups a run of the
+task starts (its ``record_video`` and ``record_cameras``), with the run's data dir
+for RCE groups. Then it runs
 ``CameraSession.preflight``: backends are loaded, configured and asked for each
 camera's state, and nothing records. The failure policy is not applied, so every
 camera is reported. The backends are closed whatever happens, Ctrl+C included.
@@ -15,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from pathlib import Path
 from typing import Any
 
 EXIT_READY = 0
@@ -25,53 +26,6 @@ EXIT_CONFIG_ERROR = 2
 
 class _ConfigError(Exception):
     """The setup, task or camera configuration cannot be checked."""
-
-
-def _task_settings(task: str, config_dir: str, setup_config) -> dict:
-    """The task's settings as a run on this setup resolves them, without a subject."""
-    from murineshiftwork.cli.tasks import _task_yaml_path, find_task_by_name
-    from murineshiftwork.logic.config import read_config
-    from murineshiftwork.logic.task_settings import resolve_task_settings
-
-    name = find_task_by_name(task_name=task)
-    if not name:
-        raise _ConfigError(f"unknown task {task!r}")
-    layers = [(f"task.yaml:{name}", read_config(file=str(_task_yaml_path(name))))]
-    overlay = Path(config_dir) / "tasks" / name / "task.yaml"
-    if overlay.exists():
-        layers.append((f"overlay:{overlay}", read_config(file=str(overlay))))
-    resolved = resolve_task_settings(
-        task_name=name,
-        default_layers=layers,
-        task_modes={},
-        setup_config=setup_config,
-    )
-    return resolved.settings
-
-
-def _session(setup: str, task: str, config_dir: str, out_path: str = ""):
-    """The ``CameraSession`` of the groups a run of ``task`` on ``setup`` starts
-    (every group without a task)."""
-    from murineshiftwork.cli.evaluate import (
-        _resolve_camera_groups,
-    )
-    from murineshiftwork.hardware.camera.session import CameraSession
-    from murineshiftwork.logic.config import load_setup_config
-    from murineshiftwork.logic.machine_config import resolve_data_dir
-
-    if not (Path(config_dir) / "setups" / f"{setup}.yaml").exists():
-        raise _ConfigError(f"no setup config {setup!r} in {config_dir}/setups")
-    setup_config = load_setup_config(config_dir, setup)
-    args: dict[str, Any] = {
-        "config_dir": config_dir,
-        "config_file_camera": "",
-        "out_path": resolve_data_dir(cli_override=out_path),
-        "task": task,
-    }
-    _resolve_camera_groups(args, setup_config)
-    if not task:
-        return CameraSession(args["camera_groups"])
-    return _task_session(args, _task_settings(task, config_dir, setup_config))
 
 
 def _task_session(args: dict[str, Any], patched: dict[str, Any]):
@@ -98,52 +52,59 @@ def _task_session(args: dict[str, Any], patched: dict[str, Any]):
     return session
 
 
-def _v3_session(setup: str, task: str, v3: dict[str, Any], subject: str = ""):
-    """The ``CameraSession`` of a schema 3 tree: every camera the setup uses, or,
+def config_session(
+    setup: str, task: str, config: dict[str, Any], subject: str = ""
+) -> Any:
+    """The ``CameraSession`` of a schema 3 config: every camera the setup uses, or,
     with ``task``, the groups a run of it for ``subject`` starts (by_task and
-    subject settings included). Relative files resolve against the tree."""
-    import os
+    subject settings included).
 
-    from murineshiftwork.cli.evaluate import (
-        _resolve_camera_groups,
-    )
+    ``config`` holds ``config_dir``, ``files``, ``host_set`` and ``out_path`` as
+    the command line gives them.
+    """
+    from murineshiftwork.cli.evaluate import _resolve_camera_groups
     from murineshiftwork.hardware.camera.session import CameraSession
     from murineshiftwork.logic.config.models import SetupConfig
+    from murineshiftwork.logic.config_source import config_source
     from murineshiftwork.logic.run_v3 import V3Config
 
-    migrate = v3.get("v3_migrate") or os.environ.get("MSW_V3_MIGRATE", "")
-    if not migrate:
-        raise _ConfigError(
-            "--v3-migrate is required with --v3 (the config repo's migrate/v3)"
-        )
-    config = V3Config(v3["config_v3"], migrate, extra_files=v3.get("v3_files") or [])
-    host_set = v3.get("host_set") or []
+    source = config_source(
+        config.get("config_dir") or "",
+        config.get("files") or [],
+        need_aliases=bool(task),
+    )
+    v3 = V3Config.from_source(source)
+    host_set = config.get("host_set") or []
     if not task:
-        groups, bound = config.setup_check(setup, host_set=host_set)
-        args = _v3_args(config, task, bound, v3)
+        groups, bound = v3.setup_check(setup, host_set=host_set)
+        args = _camera_args(v3, task, bound, config)
         _resolve_camera_groups(args, SetupConfig(name=setup, cameras=groups))
         return CameraSession(args["camera_groups"])
-    prepared = config.prepare(
-        setup, subject or "_test_subject", task, simulate=True, host_set=host_set
+    from murineshiftwork.cli.tasks import find_task_by_name
+
+    name = find_task_by_name(task_name=task)
+    if not name:
+        raise _ConfigError(f"unknown task {task!r}")
+    prepared = v3.prepare(
+        setup, subject or "_test_subject", name, simulate=True, host_set=host_set
     )
-    args = _v3_args(config, task, prepared.bound, v3)
+    args = _camera_args(v3, name, prepared.bound, config)
     _resolve_camera_groups(args, prepared.setup)
     return _task_session(args, dict(prepared.settings))
 
 
-def _v3_args(config: Any, task: str, bound: Any, v3: dict[str, Any]) -> dict:
+def _camera_args(v3: Any, task: str, bound: Any, config: dict[str, Any]) -> dict:
     """The run arguments the camera code reads; the data dir as a run picks it."""
     from murineshiftwork.logic.run_v3 import data_dir
 
-    out_path, origin = data_dir(bound, v3.get("out_path") or "")
+    out_path, origin = data_dir(bound, config.get("out_path") or "")
     if origin == "v2 default":
         logging.warning(
-            "no paths.data in the host file and no -o: camera configs go to %s "
-            "(v2 default)",
+            "no paths.data in the host file and no -o: camera configs go to %s",
             out_path,
         )
     return {
-        "config_dir": str(config.root),
+        "config_dir": str(v3.root or ""),
         "config_file_camera": "",
         "out_path": out_path,
         "task": task,
@@ -212,15 +173,15 @@ def _print_table(groups: list[dict[str, Any]]) -> None:
 def check_cameras(
     setup: str,
     task: str = "",
-    config_dir: str = "",
     as_json: bool = False,
-    v3: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
     subject: str = "",
 ) -> int:
     """Preflight the cameras a run would start and print one line per camera.
 
-    ``v3`` (``config_v3``, ``v3_migrate``, ``v3_files``, ``host_set``) takes the
-    groups from a schema 3 tree; with ``task``, those a run of it for ``subject`` starts.
+    ``config`` (``config_dir``, ``files``, ``host_set``, ``out_path``) names the
+    schema 3 config (:func:`config_session`); with ``task``, the groups a run of it
+    for ``subject`` starts.
 
     Returns:
         ``EXIT_READY``, ``EXIT_NOT_READY`` or ``EXIT_CONFIG_ERROR``.
@@ -232,28 +193,13 @@ def check_cameras(
     from murineshiftwork.cli.preflight import camera_group_file_error
     from murineshiftwork.hardware.camera.selection import CameraSelectionError
     from murineshiftwork.logic.bind import BindError
-    from murineshiftwork.logic.machine_config import resolve_config_dir
+    from murineshiftwork.logic.config_source import ConfigSourceError
     from murineshiftwork.logic.run_v3 import RunV3Error
 
     out: dict[str, Any] = {"setup": setup, "task": task or None}
     session = None
     try:
-        if v3 and v3.get("config_v3"):
-            if config_dir:
-                raise _ConfigError("-cd not taken with --v3: the config is the tree")
-            session = _v3_session(setup, task, v3, subject)
-        else:
-            if subject:
-                raise _ConfigError("-s is taken with --v3 only")
-            if v3 and v3.get("host_set"):
-                raise _ConfigError("--host-set is taken with --v3 only")
-            cfg = resolve_config_dir(cli_override=config_dir)
-            if not cfg or not Path(cfg).is_dir():
-                raise _ConfigError(
-                    "config_dir not set: run 'msw init <config_dir>', set "
-                    "MSW_CONFIG_DIR, or pass -cd"
-                )
-            session = _session(setup, task, cfg, (v3 or {}).get("out_path") or "")
+        session = config_session(setup, task, config or {}, subject)
         errors = [e for e in map(camera_group_file_error, session.groups) if e]
         if errors:
             raise _ConfigError("\n".join(errors))
@@ -262,6 +208,7 @@ def check_cameras(
         _ConfigError,
         CameraConfigError,
         CameraSelectionError,
+        ConfigSourceError,
         RunV3Error,
         ConfigError,
         BindError,
@@ -320,9 +267,7 @@ def run_cameras_check(
     as_json: bool = False,
     setup_flag: str = "",
     subject: str = "",
-    config_v3: str | None = None,
-    v3_migrate: str | None = None,
-    v3_files: list[str] | None = None,
+    files: list[str] | None = None,
     host_set: list[str] | None = None,
     out_path: str = "",
     **_,
@@ -341,20 +286,12 @@ def run_cameras_check(
             file=sys.stderr,
         )
         sys.exit(EXIT_CONFIG_ERROR)
-    v3 = {
-        "config_v3": config_v3,
-        "v3_migrate": v3_migrate,
-        "v3_files": v3_files,
+    config = {
+        "config_dir": config_dir,
+        "files": files or [],
         "host_set": host_set or [],
         "out_path": out_path,
     }
     sys.exit(
-        check_cameras(
-            setup,
-            task=task,
-            config_dir=config_dir,
-            as_json=as_json,
-            v3=v3,
-            subject=subject,
-        )
+        check_cameras(setup, task=task, as_json=as_json, config=config, subject=subject)
     )

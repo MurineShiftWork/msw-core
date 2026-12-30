@@ -164,6 +164,16 @@ def _message(exc: BaseException) -> str:
     return "\n".join(ln for ln in lines if "For further information visit" not in ln)
 
 
+_V2_RUN_DEFAULTS = {
+    "serial_port_bpod": "/dev/ttyACM0",
+    "serial_port_pulsepal": "/dev/ttyACM1",
+    "serial_port_scale": "/dev/ttyACM2",
+    "serial_port_stage": "/dev/ttyUSB0",
+    "config_file_task": "task.yaml",
+    "config_file_camera": "camera.rcc.config",
+}
+
+
 def resolve_one(
     config_dir: Path, out_path: Path, task: str, mode: str, setup: str, subject: str
 ) -> dict:
@@ -176,8 +186,10 @@ def resolve_one(
     if setup:
         argv += ["--setup", setup]
     if mode:
-        argv += ["--task-mode", mode]
+        argv += ["--mode", mode]
     args = parse_args(args=argv)
+    # the v2 resolver's run defaults, which msw run no longer takes as flags
+    args.update(_V2_RUN_DEFAULTS)
     out = ev.evaluate_args(args_dict=args)
     patched = out["settings.task.patched"]
     return {
