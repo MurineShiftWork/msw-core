@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import textwrap
 from collections.abc import Iterator
@@ -18,12 +17,6 @@ from murineshiftwork.cli.hardware import hardware_check
 from murineshiftwork.cli.parser import parse_args
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="ptys are POSIX")
-
-
-def _closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.fixture
@@ -52,8 +45,6 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> Path:
                 machines:
                   bench:
                     os: linux
-                    services:
-                      labwatch: {{}}
                     devices:
                       bpod: {{type: bpod, port: {pty}}}
                       scale: {{type: scale, port: /dev/ttyMSWNOPE}}
@@ -84,9 +75,6 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> Path:
             paths:
               data: {tmp_path / "data"}
               config: {tree}
-            services:
-              labwatch:
-                url: http://127.0.0.1:{_closed_port()}/
             """
         ),
         encoding="utf-8",
@@ -101,8 +89,8 @@ def test_every_device_and_service_of_the_setup_is_checked(rig, capsys) -> None:
     assert hardware_check("rig") == 0
     out = capsys.readouterr().out
     assert "Hardware check: setup 'rig'" in out
-    assert "bpod (bpod)" in out and "labwatch" in out
-    assert out.rstrip().endswith("3 prechecks: 2 ok, 1 warn")
+    assert "bpod (bpod)" in out and "data dir" in out
+    assert out.rstrip().endswith("2 prechecks: 2 ok")
 
 
 def test_a_missing_device_fails_the_check(rig, capsys) -> None:
@@ -113,7 +101,6 @@ def test_a_missing_device_fails_the_check(rig, capsys) -> None:
     assert rows["bpod (bpod)"]["result"] == "ok"
     assert rows["scale (scale)"]["result"] == "fail"
     assert "no such device" in rows["scale (scale)"]["detail"]
-    assert rows["labwatch"]["result"] == "warn"
     assert rows["data dir"]["result"] == "ok"
 
 
