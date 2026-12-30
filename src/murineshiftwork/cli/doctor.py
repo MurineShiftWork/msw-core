@@ -14,7 +14,8 @@ Checks, in order, each ``ok``, ``warn``, ``fail`` or ``skip``:
 5. ``host file``: ``MSW_MACHINE_CONFIG``, else ``~/.msw-machine.yaml``, read and
    valid, and the machine it names.
 6. ``config``: the schema 3 config as ``msw run`` reads it (``-cd`` or the host
-   file's ``paths.config``, ``-f``) loads.
+   file's ``paths.config``, ``-f``) loads; it names the config schema version
+   (``3.<minor>``, the highest any file declares).
 7. ``machine``: the host's machine is in the config (and is the setup's).
 8. ``secrets``: every ``{secret: <name>}`` the host file and the machine reference
    is defined on this host (host file, environment, or the secrets dir); a secret
@@ -208,7 +209,8 @@ def check_config(config: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     return v3, _check(
         "config",
         WARN if aliases else OK,
-        f"{where}: {len(doc.machines)} machine(s), {len(doc.setups)} setup(s), "
+        f"{where}: schema {v3.bridge.loaded.schema_version}, "
+        f"{len(doc.machines)} machine(s), {len(doc.setups)} setup(s), "
         f"{len(doc.subjects)} subject(s){aliases}",
     )
 

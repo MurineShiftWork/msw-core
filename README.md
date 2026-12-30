@@ -27,6 +27,11 @@ name. The tree carries its alias table and migration map in `.msw/aliases.yaml` 
 the migrate tools: `v2 config tree: run msw config migrate`. A file a config file
 references (a camera config) is found relative to the file that names it; a
 reference that is not found names the path looked for.
+Every config file and the host file declare `schema_version: 3` (read as 3.0) or a
+quoted `"3.<minor>"`; a file of a newer minor than this msw reads is refused in one
+line (`<file>: schema 3.<N> needs a newer msw (this one reads up to 3.<M>); upgrade
+msw`). Files of a tree may declare different minors: the run records the highest in
+`run.json` (`config_schema_minor`) and the session file, outside the payload hash.
 
 **Host.** Paths, service endpoints and secrets come from the host file
 (`MSW_MACHINE_CONFIG`, else `~/.msw-machine.yaml`); `--host-set KEY=VALUE` sets one
@@ -225,8 +230,9 @@ including settings the task would not see. A later stage runs only when the earl
 one passes, so one broken file is not reported again as every name it defines.
 
 `show` resolves the run `msw run` would resolve (without `-t`: the setup's check run,
-machine and setup levels), prints every value with the level, file and line that set
-it, and then the table of essential parameters a later level overrode, as the run
+machine and setup levels), prints the config schema version it was resolved from
+(`config schema 3.<minor>`, the highest any file declares), every value with the
+level, file and line that set it, and then the table of essential parameters a later level overrode, as the run
 prints it at its start. `-ts` values show as level `run`, `cli:--set`.
 
 `where` lists every file and level that writes a key, and the task packages'
@@ -358,7 +364,7 @@ One report of `ok`/`warn`/`fail`/`skip` checks: Python and platform; msw-core an
 distributions registering `msw.*` entry points, with versions; every `msw.*` entry
 point loads; the extras of each task package whose packages are missing (`qt`, `rce`,
 ...: a task using one aborts at start); the host file readable and valid; the schema 3
-config, read as `msw run` reads it, loads and holds the host's machine (and the
+config, read as `msw run` reads it, loads (with its schema version) and holds the host's machine (and the
 setup's, which must be this host's); every `{secret: <name>}` the host file and the
 machine reference is defined on this host, and a defined secret nothing references
 warns; msw-open-ephys installed when the machine declares an `openephys` service.

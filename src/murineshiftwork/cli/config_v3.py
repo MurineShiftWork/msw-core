@@ -22,8 +22,10 @@ setup, on any host.
 A later stage runs only when the earlier one passes: one broken file would
 otherwise show up again as every name it defines being missing.
 
-**show** prints one run's resolved values, each with the level, file and line that
-set it, and the essential-override table the run prints at its start.
+**show** prints the config schema version the run was resolved from (``3.<minor>``,
+the highest any file declares), one run's resolved values, each with the level,
+file and line that set it, and the essential-override table the run prints at its
+start.
 
 **where** lists every file and level that writes a key, as ``show`` names it
 (``settings.tasks.sequence.reward.amount``) or as a file writes it
@@ -334,6 +336,7 @@ def run_config_show(
     """``msw config show``: the resolved values of one run with their provenance,
     then the essential overrides the run reports."""
     from murineshiftwork.config.frozen import thaw
+    from murineshiftwork.config.schema import schema_text
 
     from murineshiftwork.logic.run_v3 import print_overrides
 
@@ -360,6 +363,7 @@ def run_config_show(
         print(
             json.dumps(
                 {
+                    "config_schema": schema_text(run.config_schema_minor),
                     "values": [
                         {
                             "key": dotted,
@@ -392,6 +396,7 @@ def run_config_show(
         print(f"setup {setup}: check run (machine and setup levels)")
     if task_mode:
         print(f"mode {task_mode}")
+    print(f"config schema {schema_text(run.config_schema_minor)}")
     width = min(max((len(d) for d, _, _ in rows), default=0), 60)
     for dotted, value, source in rows:
         shown = json.dumps(value, default=str)

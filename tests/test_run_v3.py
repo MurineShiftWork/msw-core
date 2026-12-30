@@ -393,6 +393,7 @@ def test_the_session_records_where_its_data_went() -> None:
 
     run = SimpleNamespace(
         schema_version=3,
+        config_schema_minor=0,
         payload_sha256="p",
         source=SimpleNamespace(model_dump=lambda **_: {}),
         resolved_by={},
@@ -440,6 +441,7 @@ def test_the_config_block_records_extra_files_and_the_migration(tmp_path) -> Non
     assert ref == FileRef(path=str(extra), sha256=ref.sha256) and len(ref.sha256) == 64
     run = SimpleNamespace(
         schema_version=3,
+        config_schema_minor=0,
         payload_sha256="p",
         source=SimpleNamespace(model_dump=lambda **_: {}),
         resolved_by={},
@@ -451,6 +453,7 @@ def test_the_config_block_records_extra_files_and_the_migration(tmp_path) -> Non
         PreparedRun(request, run, None, {}, None, migrate=migrate), "b"
     )
     assert block["files"] == [{"path": str(extra), "sha256": ref.sha256}]
+    assert (block["schema_version"], block["schema_minor"]) == (3, 0)
     assert block["migrate"] == migrate
     assert "state_dirty" not in block["source"]
     block = config_block(
@@ -585,6 +588,7 @@ def test_the_start_summary_names_state_and_each_essential_override() -> None:
         subject=SimpleNamespace(name="s1"),
         setup=SimpleNamespace(name="setup-a"),
         schema_version=3,
+        config_schema_minor=0,
         payload_sha256="p",
         source=SimpleNamespace(model_dump=lambda **_: {}),
         resolved_by={},

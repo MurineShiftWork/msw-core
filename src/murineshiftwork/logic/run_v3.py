@@ -1015,6 +1015,7 @@ def config_block(prepared: PreparedRun, bound_sha256: str) -> dict[str, Any]:
     run = prepared.run
     return {
         "schema_version": 3,
+        "schema_minor": run.config_schema_minor,
         "payload_version": run.schema_version,
         "payload_sha256": run.payload_sha256,
         "bound_sha256": bound_sha256,

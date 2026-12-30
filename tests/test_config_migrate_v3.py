@@ -940,6 +940,7 @@ def test_the_tree_carries_its_rules(v2: Path, tmp_path: Path) -> None:
         tmp_path / "aliases.yaml"
     ).read_bytes()
     meta = _body(rules / "migrate.yaml")
+    assert meta["schema_version"] == "3.0"
     assert (
         meta["aliases_sha256"]
         == hashlib.sha256((tmp_path / "aliases.yaml").read_bytes()).hexdigest()

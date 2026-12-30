@@ -150,7 +150,8 @@ def test_the_install_host_and_config_without_a_setup(rig, capsys) -> None:
     assert code == 0 and data["ok"] and data["setup"] is None
     assert checks["host file"]["message"].endswith("machine bench")
     assert (
-        "(host paths.config): 1 machine(s), 1 setup(s)" in checks["config"]["message"]
+        "(host paths.config): schema 3.0, 1 machine(s), 1 setup(s)"
+        in checks["config"]["message"]
     )
     assert "no alias table" in checks["config"]["message"]
     assert checks["config"]["status"] == "warn"
