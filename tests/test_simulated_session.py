@@ -176,3 +176,15 @@ def test_namespace_audit_flags_nothing(data_root):
     assert not report["flagged"], report["flags"]
     assert report["counts"]["unparsed"] == 0
     assert report["counts"]["acq_type"] == {"msw": 1}
+
+
+def test_run_json_records_the_prechecks(data_root):
+    import json
+
+    acq = _acquisition(data_root)
+    (run_json,) = acq.glob("*.msw.run.json")
+    prechecks = json.loads(run_json.read_text())["prechecks"]
+    assert prechecks["simulated"] is True and prechecks["ok"] is True
+    rows = {r["device"]: r for r in prechecks["checks"]}
+    assert rows["bpod (bpod)"]["result"] == "simulated"
+    assert rows["data dir"]["result"] == "ok"

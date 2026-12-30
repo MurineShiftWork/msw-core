@@ -102,6 +102,7 @@ def v2_tree(tmp_path: Path) -> Path:
         ["tasks", "modes", "sequence"],
         ["setup", "list"],
         ["subject", "new", "-s", "_test_new"],
+        ["hardware", "check", "setup-x"],
     ],
     ids=lambda argv: " ".join(argv[:2]),
 )

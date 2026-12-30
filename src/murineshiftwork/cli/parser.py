@@ -31,6 +31,7 @@ from murineshiftwork.cli.entities import run_setup, run_subject
 from murineshiftwork.cli.execute import (
     run_task,
 )
+from murineshiftwork.cli.hardware import run_hardware_check
 from murineshiftwork.cli.init_host import run_init
 from murineshiftwork.cli.post import run_post_clean
 from murineshiftwork.cli.tasks import (
@@ -285,7 +286,8 @@ def _add_dev_args(parser):
         dest="debug",
         action="store_true",
         default=False,
-        help="Enable debug mode (sets log level to DEBUG, relaxes hardware checks)",
+        help="Enable debug mode (sets log level to DEBUG; a failed precheck "
+        "warns instead of refusing the run)",
     )
     g.add_argument(
         "--simulate",
@@ -587,8 +589,12 @@ Available tasks:
         "run",
         description="Run a task or procedure on a setup of this host, from a schema 3 "
         "config. The run's start log names the config, where the state goes and "
-        "every essential parameter a later level overrode; run.json and bound.json "
-        "in the session folder record the resolved and the bound run.",
+        "every essential parameter a later level overrode. Before the session "
+        "starts, every device and service the run needs is checked in parallel and "
+        "shown as one table; a required check that fails refuses the run (msw "
+        "hardware check runs the same checks alone). run.json and bound.json in the "
+        "session folder record the resolved and the bound run, run.json also the "
+        "prechecks.",
         help="Run a task",
         epilog=examples + _CREDIT_EPILOG,
         formatter_class=ArgparseFormatter,
@@ -1304,6 +1310,100 @@ def make_subparser_doctor(sub_parsers):
     p.set_defaults(func=run_doctor)
 
 
+def make_subparser_hardware(sub_parsers):
+    p = sub_parsers.add_parser(
+        "hardware",
+        help="Check the devices and services of a setup",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Hardware utilities.
+
+            Commands:
+              msw hardware check <setup>              Every device and service of
+                                                      the setup (or --setup <setup>)
+              msw hardware check <setup> -t <task>    What a run of the task needs
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    sub = p.add_subparsers(metavar="subcommand", dest="subcommand")
+    sub.required = True
+    pc = sub.add_parser(
+        "check",
+        help="The prechecks of msw run, without starting a run",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            The checks msw run makes before it starts, for a setup, in parallel,
+            each with a timeout, as one table (device, check, result, time,
+            detail). Serial devices are opened and closed, the sound device
+            looked up, camera groups configured and their agents asked for their
+            status, Open Ephys and the other services with an address reached, the
+            data dir written to and its free space read, the secrets found.
+
+            Without --task every device and service of the setup is checked; with
+            it, what a run of the task opens (its required devices, its sound
+            device, the cameras it starts). A device link this host lacks is a
+            failed check. Optional checks (a service such as labwatch, a camera
+            under camera_failure 'continue') only warn.
+
+            Exit codes: 0 no required check failed, 1 a required check failed or
+            this host cannot bind the setup, 2 a config error.
+
+            Examples:
+              msw hardware check rig1
+              msw hardware check rig1 -t sequence --json
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    pc.add_argument(
+        "setup",
+        type=str,
+        nargs="?",
+        default="",
+        help="Setup name, as defined in the config (setups.<name>)",
+    )
+    pc.add_argument(
+        "--setup",
+        type=str,
+        default="",
+        dest="setup_flag",
+        help="Setup name, as an option (same as the positional setup)",
+    )
+    pc.add_argument(
+        "-t",
+        "--task",
+        type=str,
+        default="",
+        help="Check what a run of this task needs; default: the whole setup",
+    )
+    pc.add_argument(
+        "-s",
+        "--subject",
+        type=str,
+        default="",
+        help="With --task: the subject of the run (default _test_subject)",
+    )
+    pc.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Print the results as JSON (the prechecks block run.json records)",
+    )
+    pc.add_argument(
+        "-o",
+        "--out-path",
+        type=str,
+        default="",
+        dest="out_path",
+        help="Data dir checked, as msw run -o (default: the host file's paths.data)",
+    )
+    _add_config_args(pc, state=False)
+    pc.set_defaults(func=run_hardware_check)
+
+
 def make_subparser_configs(sub_parsers):
     _add_retired(sub_parsers, "configs")
 
@@ -1424,6 +1524,7 @@ def parse_args(args=None):
     make_subparser_configs(sub_parsers)
     make_subparser_cameras(sub_parsers)
     make_subparser_doctor(sub_parsers)
+    make_subparser_hardware(sub_parsers)
 
     # Load plugin subcommands registered under the "msw.cli" entry-point group.
     # Each plugin calls register(sub_parsers) to add its own subparser(s).

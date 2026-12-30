@@ -192,6 +192,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "setup": None,
     "subject": None,
     "init": None,
+    "hardware": frozenset({"check"}),
 }
 
 
