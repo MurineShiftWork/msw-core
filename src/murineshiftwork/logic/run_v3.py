@@ -479,6 +479,10 @@ class V3Config:
                 return True
             if alias.status == "derived-at-bind":
                 return False  # v2 code injects these, or the package declares them
+            if alias.to and alias.to.startswith("procedures."):
+                # a procedure's flat setting: its value at any level (a preset, -ts),
+                # else its bind rule (a flush without a valve list: the box's valves)
+                return True
             if not alias.to or not alias.to.startswith("settings."):
                 return False
             if any(
@@ -605,11 +609,23 @@ SETTINGS_ROOT: Final = "settings."
 
 def _without_settings_root(item: str) -> str:
     """``-ts settings.barcode.bits=3`` as ``barcode.bits=3``: a path written from the
-    payload root is the same settings path."""
+    payload root is the same settings path. A task's or procedure's path as the
+    config writes it (``procedures.flush.settings.valves``) is its settings path
+    (``procedures.flush.valves``)."""
     text = item.strip().strip("'\"")
-    if text.startswith(SETTINGS_ROOT) and "=" in text:
-        return text[len(SETTINGS_ROOT) :]
-    return item
+    if "=" not in text:
+        return item
+    if text.startswith(SETTINGS_ROOT):
+        text = text[len(SETTINGS_ROOT) :]
+    key, eq, value = text.partition("=")
+    parts = key.strip().split(".")
+    if (
+        len(parts) > 3
+        and parts[0] in ("tasks", "procedures")
+        and parts[2] == "settings"
+    ):
+        text = ".".join(parts[:2] + parts[3:]) + eq + value
+    return text if text != item.strip().strip("'\"") else item
 
 
 def task_settings_request(
@@ -675,7 +691,9 @@ def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]
             raise RunV3Error(f"-ts {key}: overlaps another -ts key")
         node[leaf] = value
     try:
-        conv = convert_block(table, task, block)
+        # a run's value is set for this run, as a mode or preset sets it: an entry
+        # carried from modes only (levels: modes) is carried from -ts too
+        conv = convert_block(table, task, block, mode=True)
     except (TypeError, ValueError, ArithmeticError) as exc:
         raise RunV3Error(
             f"-ts {', '.join(flat)}: the value cannot be converted ({exc})"
@@ -722,6 +740,8 @@ def _kind(value: Any) -> str | None:
     if isinstance(value, int | float):
         return "a number"
     if isinstance(value, list):
+        if value and all(_kind(v) == "a number" for v in value):
+            return "a list of numbers"
         return "a list"
     if isinstance(value, dict):
         return "a mapping"
@@ -733,6 +753,8 @@ def _matches(kind: str, value: Any) -> bool:
         return isinstance(value, bool)
     if kind == "a number":
         return isinstance(value, int | float) and not isinstance(value, bool)
+    if kind == "a list of numbers":
+        return isinstance(value, list) and all(_matches("a number", v) for v in value)
     if kind == "a list":
         return isinstance(value, list)
     return isinstance(value, dict)
@@ -752,18 +774,32 @@ def check_set_types(bridge: Any, task: str, request: Any) -> None:
 
     pkg = bridge.packages[task]
     procedure = bridge.table.procedure(task)
-    defaults = (
-        {"procedures": {procedure: pkg.settings}} if procedure else pkg.settings
-    ) or {}
+
+    def level(block: Any) -> Any:
+        return ({"procedures": {procedure: block}} if procedure else block) or {}
+
+    # the default, else a mode (a preset): a setting only modes set (a flush's
+    # valves) has its kind there
+    levels = [("the task's default", level(pkg.settings))] + [
+        (f"the task's mode {name!r} has", level(block))
+        for name, block in sorted((getattr(pkg, "modes", None) or {}).items())
+    ]
+
+    def found(path: tuple[str, ...]) -> tuple[str, Any]:
+        for label, node in levels:
+            for part in path:
+                node = node.get(part) if isinstance(node, Mapping) else None
+            if node is not None:
+                return label, node
+        return "", None
+
     for path, value in leaves(thaw(request.overrides) or {}):
-        node: Any = defaults
-        for part in path:
-            node = node.get(part) if isinstance(node, Mapping) else None
+        label, node = found(path)
         kind = _kind(node)
         if kind is not None and not _matches(kind, value):
+            seen = f"{label} is {node!r}" if "default" in label else f"{label} {node!r}"
             raise RunV3Error(
-                f"-ts settings.{'.'.join(path)}={value!r}: {kind} expected (the "
-                f"task's default is {node!r})"
+                f"-ts settings.{'.'.join(path)}={value!r}: {kind} expected ({seen})"
             )
 
 
