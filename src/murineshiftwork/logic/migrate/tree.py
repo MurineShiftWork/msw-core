@@ -67,6 +67,10 @@ from murineshiftwork.logic.calibration.stored_fit import fit_record
 from murineshiftwork.logic.migrate.aliases import Alias, AliasTable
 
 SCHEMA_VERSION = 3
+"""The ``schema_version`` migrate writes into each file: 3, which reads as 3.0."""
+WRITTEN_SCHEMA = "3.0"
+"""The config schema version of the files migrate writes, as ``.msw/migrate.yaml``
+records it."""
 SCOPABLE = ("barcode", "cameras", "sound")
 """Shared keys a setup can set for one task (``by_task.<t>``)."""
 CAMERAS = "cameras"
@@ -1536,7 +1540,7 @@ def rules_files(plan: Plan, map_text: bytes, aliases_text: bytes) -> dict[str, b
     except PackageNotFoundError:  # pragma: no cover - source checkout
         core = None
     meta = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": WRITTEN_SCHEMA,
         "v2_revision": plan.source.get("revision"),
         "map_sha256": hashlib.sha256(map_text).hexdigest(),
         "aliases_sha256": hashlib.sha256(aliases_text).hexdigest(),

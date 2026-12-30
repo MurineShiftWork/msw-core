@@ -51,19 +51,26 @@ class Schema3WriteError(ValueError):
 def _refuse_schema3(raw: dict, path: Path) -> None:
     """Refuse to write v2 content into a schema 3 file."""
     version = raw.get("schema_version")
-    if isinstance(version, int) and version >= 3:
+    if (isinstance(version, int) and version >= 3) or (
+        isinstance(version, str) and _SCHEMA3_VERSION.fullmatch(version)
+    ):
         raise Schema3WriteError(
             f"{path} is a schema 3 config file: the v2 writer would put v2 keys into it. "
             "Not written; schema 3 trees are changed through their own writers."
         )
 
 
-_SCHEMA3_LINE = re.compile(r"^schema_version:[ \t]*3[ \t]*(#.*)?$", re.MULTILINE)
+_SCHEMA3_VERSION = re.compile(r"3\.[0-9]+")
+"""A schema 3 version written with its minor (``"3.1"``)."""
+_SCHEMA3_LINE = re.compile(
+    r"""^schema_version:[ \t]*(3|"3\.[0-9]+"|'3\.[0-9]+')[ \t]*(#.*)?$""",
+    re.MULTILINE,
+)
 
 
 def is_schema3_tree(config_dir: str | Path) -> bool:
     """Whether ``config_dir`` is a schema 3 config tree: it has ``machines/``, or a
-    setup or subject file declares ``schema_version: 3``.
+    setup or subject file declares ``schema_version: 3`` (or ``"3.<minor>"``).
 
     The one place v2 code tells the two layouts apart; a stray schema 3 file is
     enough, since a v2 command would misread it or write next to it.

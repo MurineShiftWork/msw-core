@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("murineshiftwork.config.layered")
 
@@ -105,6 +106,25 @@ def test_every_broken_file_is_reported_with_its_line(tree: Path, capsys) -> None
     assert out.strip().endswith("2 problem(s)")
 
 
+def test_a_file_of_a_newer_schema_minor_is_refused_in_one_line(
+    tree: Path, capsys
+) -> None:
+    path = tree / "setups" / "setup-a.yaml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "schema_version: 3", 'schema_version: "3.1"', 1
+        ),
+        encoding="utf-8",
+    )
+    line = (
+        "setups/setup-a.yaml: schema 3.1 needs a newer msw (this one reads up to "
+        "3.0); upgrade msw"
+    )
+    assert _exit(["config", "validate", "-cd", str(tree)]) == 1
+    assert f"error: {line}" in capsys.readouterr().out.splitlines()
+    assert _exit(["config", "show", "-cd", str(tree), "--setup", "setup-a"]) != 0
+
+
 def test_document_problems_name_the_file(tree: Path) -> None:
     (tree / "setups" / "setup-b.yaml").write_text(
         "schema_version: 3\nsetups:\n  setup-b: {machine: rig-z}\n", encoding="utf-8"
@@ -147,7 +167,9 @@ def test_show_names_the_level_file_and_line_of_each_value(tree: Path, capsys) ->
             "--json",
         ]
     )  # fmt: skip
-    values = {v["key"]: v for v in json.loads(capsys.readouterr().out)["values"]}
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["config_schema"] == "3.0"
+    values = {v["key"]: v for v in shown["values"]}
     reward = values["settings.tasks.task-a.reward"]
     assert (reward["value"], reward["level"]) == (3, "subject")
     assert (reward["file"], reward["line"]) == ("subjects/s001_m0001.yaml", 8)
@@ -162,6 +184,7 @@ def test_show_without_a_task_is_the_setups_check_run(tree: Path, capsys) -> None
     run_cli(["config", "show", "-cd", str(tree), "--setup", "setup-a", "--key", "uses"])
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "setup setup-a: check run (machine and setup levels)"
+    assert out[1] == "config schema 3.0"
     assert any(
         line.startswith("uses.bpod") and "setups/setup-a.yaml:5" in line for line in out
     )
@@ -262,6 +285,10 @@ def test_a_bundle_resolves_as_the_tree_does(tree: Path, tmp_path: Path, capsys) 
     from_tree = V3Config.from_source(config_source(str(tree))).bridge.resolution(combo)
     source = config_source("", [str(out)])
     assert (source.root, source.bundle) == (None, out)
+    entries = yaml.safe_load(out.read_text(encoding="utf-8"))["entries"]
+    assert {e.get("schema_version") for e in entries if e["kind"] != "reference"} == {
+        "3.0"
+    }
     from_bundle = V3Config.from_source(source).bridge.resolution(combo)
     assert from_bundle.run.payload_sha256 == from_tree.run.payload_sha256
     assert from_bundle.run.source.kind == "bundle"

@@ -152,3 +152,15 @@ def test_one_schema3_file_makes_a_schema3_tree(tmp_path: Path) -> None:
         "# written by migrate\n---\n" + SUBJECT_V3, encoding="utf-8"
     )
     assert is_schema3_tree(tmp_path)
+
+
+@pytest.mark.parametrize("version", ['"3.1"', "'3.0'"])
+def test_a_file_with_a_minor_version_makes_a_schema3_tree(
+    tmp_path: Path, version: str
+) -> None:
+    (tmp_path / "subjects").mkdir()
+    (tmp_path / "subjects" / "m1.yaml").write_text(
+        SUBJECT_V3.replace("schema_version: 3", f"schema_version: {version}"),
+        encoding="utf-8",
+    )
+    assert is_schema3_tree(tmp_path)

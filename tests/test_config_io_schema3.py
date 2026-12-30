@@ -49,6 +49,16 @@ def test_stage_positions_are_not_written_into_a_schema3_setup(tmp_path) -> None:
     assert (root / "setups" / "setup-a.yaml").read_text(encoding="utf-8") == SETUP
 
 
+def test_a_file_with_a_minor_version_is_not_written(tmp_path) -> None:
+    root = _tree(tmp_path)
+    path = root / "setups" / "setup-a.yaml"
+    text = SETUP.replace("schema_version: 3", 'schema_version: "3.1"')
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(io.Schema3WriteError, match="schema 3 config file"):
+        io.update_stage_config(root, "setup-a", {})
+    assert path.read_text(encoding="utf-8") == text
+
+
 def test_subject_state_is_not_written_into_a_schema3_tree(tmp_path) -> None:
     root = _tree(tmp_path)
     with pytest.raises(io.Schema3WriteError):
