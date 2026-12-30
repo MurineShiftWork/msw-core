@@ -1001,7 +1001,9 @@ def make_subparser_config(sub_parsers):
             the state its runs wrote: per subject task block and per valve
             calibration the newer of the tree and v2 wins (by its timestamp; the
             tree on a tie). Each choice is printed. Files that would not change are
-            not rewritten.
+            not rewritten. A calibration migrate wrote (provenance source
+            migrated) takes the substance the map's port line names now; one a
+            calibration run measured keeps its own.
 
             Migrate the v2 tree of the branch the rigs commit to (a checkout of
             main), with the rules from another checkout.

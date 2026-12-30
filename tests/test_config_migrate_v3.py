@@ -960,6 +960,59 @@ def _set_state(path: Path, subject: str, level: int, updated: str) -> None:
     path.write_text("# Written by msw\n" + yaml.safe_dump(data), encoding="utf-8")
 
 
+def _relabel_map(tmp_path: Path, substance: str) -> None:
+    data = _map()
+    port = data["machines"]["rig-a"]["boxes"]["box-a"]["ports"][1]
+    port["reward"]["substance"] = substance
+    _write(tmp_path / "map.yaml", data)
+
+
+def _tree_calibration(out: Path) -> dict:
+    cal = _body(out / "state" / "machines.rig-a.yaml")
+    return cal["machines"]["rig-a"]["boxes"]["box-a"]["valves"][1]["calibration"]
+
+
+def test_update_relabels_a_substance_migrate_inferred(
+    v2: Path, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    assert _tree_calibration(out)["substance"] == "water"
+    assert _tree_calibration(out)["provenance"]["source"] == "migrated"
+    _relabel_map(tmp_path, "milkshake")
+    capsys.readouterr()
+
+    _cli(v2, tmp_path, "--update", str(out))
+    printed = capsys.readouterr().out
+    assert (
+        "calibration rig-a/box-a valve 1: substance 'water' relabelled 'milkshake' "
+        "(inferred by migrate from the port line)"
+    ) in printed
+    assert _tree_calibration(out)["substance"] == "milkshake"
+    assert _tree_calibration(out)["provenance"] == {"source": "migrated"}
+
+
+def test_update_keeps_a_substance_a_calibration_run_recorded(
+    v2: Path, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "v3"
+    _cli(v2, tmp_path, "--write", str(out))
+    cal_file = out / "state" / "machines.rig-a.yaml"
+    cal = _body(cal_file)
+    valve = cal["machines"]["rig-a"]["boxes"]["box-a"]["valves"][1]["calibration"]
+    valve["measured_at"] = "2026-02-01T10:00:00+00:00"
+    valve["provenance"] = {"source": "procedure", "run_id": "run-1"}
+    cal_file.write_text(yaml.safe_dump(cal), encoding="utf-8")
+    _relabel_map(tmp_path, "milkshake")
+    capsys.readouterr()
+
+    _cli(v2, tmp_path, "--update", str(out))
+    assert "relabelled" not in capsys.readouterr().out
+    kept = _tree_calibration(out)
+    assert kept["substance"] == "water"
+    assert kept["provenance"]["source"] == "procedure"
+
+
 def test_update_keeps_the_newer_state_of_tree_and_v2(
     v2: Path, tmp_path: Path, capsys
 ) -> None:
