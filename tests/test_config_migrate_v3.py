@@ -696,3 +696,82 @@ def test_malformed_rewrite_is_refused(v2: Path, tmp_path: Path, rules) -> None:
     entry = {"id": "bad", "keys": ["n_trials"], "rewrite": rules}
     with pytest.raises(ValueError, match="bad"):
         _checker(v2, tmp_path, _map(expected_differences=[entry]))
+
+
+# --- keys migrate does not carry, schema 3 input, rules inside the tree --------------
+
+
+@pytest.mark.parametrize(
+    ("rel", "edit", "expect"),
+    [
+        ("setups/setup-a.yaml", {"lights": "on"}, "setups/setup-a.yaml:"),
+        ("setups/setup-a.yaml", {"calibrations": {"scale_factor": 2}}, "scale_factor"),
+        (f"subjects/{SUBJECT}.yaml", {"weight_g": 25.0}, "weight_g"),
+        ("tasks/task-a/task.yaml", {"notes": "x"}, "tasks/task-a/task.yaml:"),
+    ],
+)
+def test_a_v2_key_migrate_does_not_carry_is_refused_with_its_line(
+    v2: Path, rel: str, edit: dict, expect: str
+) -> None:
+    path = v2 / rel
+    data = yaml.safe_load(path.read_text())
+    for key, value in edit.items():
+        if isinstance(value, dict) and isinstance(data.get(key), dict):
+            data[key].update(value)
+        else:
+            data[key] = value
+    _write(path, data)
+    refusals = _plan(v2).refusals
+    (hit,) = [r for r in refusals if "not a key migrate carries" in r]
+    assert expect in hit
+    line = int(hit.split(":", 2)[1])
+    key = next(iter(edit))
+    assert (
+        path.read_text()
+        .splitlines()[line - 1]
+        .lstrip()
+        .startswith(next(iter(edit[key])) if isinstance(edit[key], dict) else key)
+    )
+
+
+def test_a_device_key_the_map_does_not_state_is_refused(v2: Path) -> None:
+    setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
+    setup["devices"]["bpod"]["baudrate"] = 115200
+    _write(v2 / "setups" / "setup-a.yaml", setup)
+    (hit,) = [r for r in _plan(v2).refusals if "baudrate" in r]
+    assert hit.startswith("setups/setup-a.yaml:") and "does not state it" in hit
+    data = _map()
+    data["machines"]["rig-a"]["devices"]["bpod"]["baudrate"] = 115200
+    assert _plan(v2, data).ok
+
+
+def test_a_schema_3_tree_is_not_migrated(v2: Path, tmp_path: Path, capsys) -> None:
+    out = tmp_path / "v3"
+    _write_tree(v2, out)
+    with pytest.raises(tree.MigrationError, match="already a schema 3 tree"):
+        _plan(out)
+    map_file, alias_file = tmp_path / "map.yaml", tmp_path / "aliases.yaml"
+    _write(map_file, _map())
+    _write(alias_file, ALIASES)
+    args = parse_args(
+        args=["config", "migrate", str(out), "--map", str(map_file)]
+        + ["--aliases", str(alias_file)]
+    )
+    with pytest.raises(SystemExit) as exc:
+        args["func"](**args)
+    assert exc.value.code == 2
+    assert capsys.readouterr().err.strip().endswith("is already a schema 3 tree")
+
+
+def test_rules_inside_the_v2_tree_are_refused(v2: Path, capsys) -> None:
+    map_file, alias_file = v2 / "migrate" / "map.yaml", v2 / "migrate" / "aliases.yaml"
+    _write(map_file, _map())
+    _write(alias_file, ALIASES)
+    args = parse_args(
+        args=["config", "migrate", str(v2), "--map", str(map_file)]
+        + ["--aliases", str(alias_file)]
+    )
+    with pytest.raises(SystemExit) as exc:
+        args["func"](**args)
+    assert exc.value.code == 2
+    assert "inside the v2 tree" in capsys.readouterr().err

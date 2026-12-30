@@ -31,6 +31,8 @@ Refusals, each naming the file and key:
   ``resolution``;
 - a map entry that no longer matches the v2 files (a port, a calibration source, a
   procedure value), a v2 setup the map does not place, hooks without a plugin name;
+- a v2 file key migrate does not carry (:data:`FILE_KEYS`), and a device key the map's
+  device neither copies nor states, each with its file and line;
 - a dirty source checkout.
 
 Ids are derived from the kind and name, so regenerating the tree from the same v2
@@ -68,6 +70,38 @@ _ID_PREFIX = {
     "subject": "sub",
 }
 _SELECTOR = re.compile(r"^(?P<key>[^\[]+)\[(?P<field>[^=\]]+)=(?P<value>[^\]]*)\]$")
+
+FILE_KEYS: dict[str, tuple[str, ...]] = {
+    "setup": (
+        "name",
+        "devices",
+        "calibrations.bpod_valve",
+        "calibrations.stale_days",
+        "calibrations.fit_model",
+        "cameras",
+        "camera_failure",
+        "hooks",
+        "open_ephys_url",
+        "task_overrides",
+    ),
+    "subject": (
+        "name",
+        "schema_version",
+        "registered",
+        "project",
+        "experiment",
+        "comment",
+        "aliases",
+        "task_overrides",
+        "task_state",
+    ),
+    "task_file": ("default", "mode"),
+}
+"""The keys of each v2 file kind migrate reads; a key below one listed is carried with
+it. Any other key is refused, so nothing is dropped without a word."""
+DEVICE_KEYS = frozenset({"type", "port", "port_by_path"})
+"""v2 device keys migrate checks against the map's device; any other key must be one
+the map's device copies (``copy:``) or states with the same value."""
 
 
 class MigrationError(ValueError):
@@ -640,6 +674,7 @@ class Migrator:
 
     def build_setup(self, name: str, spec: Mapping, v2: Mapping) -> None:
         where = f"setups/{name}.yaml"
+        self.check_file_keys("setup", where, v2)
         machine_name = spec.get("machine")
         machine = self.machines.get(machine_name or "")
         if machine is None or not machine_name:
@@ -719,6 +754,7 @@ class Migrator:
             "scale": "scale",
             "pulsepal": "pulsepal",
         }
+        lines = key_lines(self.root / where)
         for dev_name, dev in (v2.get("devices") or {}).items():
             role = roles.get(dev_name)
             if role is None or role not in uses:
@@ -727,12 +763,60 @@ class Migrator:
                 )
                 continue
             v3 = machine["devices"].get(uses[role]) or {}
+            self._check_device_keys(where, dev_name, dev or {}, v3, uses[role], lines)
             for key in ("port", "port_by_path"):
                 if (dev or {}).get(key) and (dev or {}).get(key) != v3.get(key):
                     self.refuse(
                         f"{where}: devices.{dev_name}.{key} {dev[key]!r} differs from "
                         f"the map's {uses[role]!r} ({v3.get(key)!r})"
                     )
+
+    def _check_device_keys(
+        self,
+        where: str,
+        dev_name: str,
+        dev: Mapping,
+        v3: Mapping,
+        entity: str,
+        lines: Mapping[tuple, int],
+    ) -> None:
+        """Refuse a v2 device key the map's device neither copies nor states."""
+        spec = self._device_spec(where, entity)
+        if "copy" in spec:
+            return  # the whole v2 block is copied
+        for key, value in dev.items():
+            if key in DEVICE_KEYS:
+                continue
+            if key in v3 and _same(v3[key], value):
+                continue
+            line = lines.get(("devices", dev_name, key))
+            self.refuse(
+                f"{where}{_at(line)}: devices.{dev_name}.{key} = {value!r} is not "
+                f"carried: the map's device {entity!r} "
+                + (f"says {v3[key]!r}" if key in v3 else "does not state it")
+                + "; add it to the map's device"
+            )
+
+    def _device_spec(self, where: str, entity: str) -> Mapping:
+        name = Path(where).stem
+        machine = ((self.map.get("setups") or {}).get(name) or {}).get("machine")
+        devices = ((self.map.get("machines") or {}).get(machine) or {}).get(
+            "devices"
+        ) or {}
+        return devices.get(entity) or {}
+
+    def check_file_keys(self, kind: str, where: str, data: Any) -> None:
+        """Refuse each key of a v2 file that migrate does not read (:data:`FILE_KEYS`),
+        with its file and line."""
+        if not isinstance(data, Mapping):
+            return
+        lines = key_lines(self.root / where)
+        known = [tuple(k.split(".")) for k in FILE_KEYS[kind]]
+        for path in _unknown_keys(data, (), known):
+            self.refuse(
+                f"{where}{_at(lines.get(path))}: {'.'.join(path)} is not a key "
+                f"migrate carries ({kind} keys: {', '.join(FILE_KEYS[kind])})"
+            )
 
     def _check_setup_calibrations(
         self, where: str, v2: Mapping, uses: Mapping, machine: str
@@ -932,6 +1016,9 @@ class Migrator:
                 continue
             v2 = read_yaml(path) or {}
             where = f"subjects/{name}.yaml"
+            if name in extra:
+                where = str(path)
+            self.check_file_keys("subject", where, v2)
             if v2.get("name", name) != name:
                 self.refuse(
                     f"{where}: name {v2.get('name')!r} differs from the file name"
@@ -977,7 +1064,14 @@ class Migrator:
 
     # ---------------------------------------------------------------- plan
 
+    def check_task_files(self) -> None:
+        directory = self.root / "tasks"
+        for path in sorted(directory.glob("*/task.yaml")) if directory.is_dir() else ():
+            rel = path.relative_to(self.root).as_posix()
+            self.check_file_keys("task_file", rel, read_yaml(path) or {})
+
     def build(self) -> Plan:
+        self.check_task_files()
         self.build_machines()
         self.build_setups()
         self.build_tasks()
@@ -1016,6 +1110,43 @@ def _scope(settings: Mapping, task: str) -> dict:
     if scoped:
         out = deep_merge(out, copy.deepcopy(scoped))
     return out
+
+
+def key_lines(path: Path) -> dict[tuple, int]:
+    """Return the 1-based line of every mapping key in a YAML file, by key path."""
+    out: dict[tuple, int] = {}
+    try:
+        node = yaml.compose(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return out
+
+    def walk(n: Any, prefix: tuple) -> None:
+        if isinstance(n, yaml.MappingNode):
+            for k, v in n.value:
+                key = (*prefix, str(k.value))
+                out.setdefault(key, k.start_mark.line + 1)
+                walk(v, key)
+
+    walk(node, ())
+    return out
+
+
+def _at(line: int | None) -> str:
+    return f":{line}" if line else ""
+
+
+def _unknown_keys(data: Mapping, prefix: tuple, known: list[tuple]) -> Iterator[tuple]:
+    """Key paths of ``data`` that neither a known key nor a parent of one covers."""
+    for key, value in data.items():
+        path = (*prefix, str(key))
+        if any(path[: len(k)] == k for k in known if len(k) <= len(path)):
+            continue
+        if isinstance(value, Mapping) and any(
+            k[: len(path)] == path for k in known if len(k) > len(path)
+        ):
+            yield from _unknown_keys(value, path, known)
+            continue
+        yield path
 
 
 def _prune(data: Any) -> Any:
@@ -1083,7 +1214,11 @@ def plan_migration(
     ``extra_subjects`` are directories of v2 subject files outside the tree (retired
     subjects) migrated as well, so a check against an older baseline covers them.
     """
+    from murineshiftwork.logic.config.io import is_schema3_tree
+
     v2_root = Path(v2_root)
+    if is_schema3_tree(v2_root):
+        raise MigrationError(f"{v2_root} is already a schema 3 tree")
     if not (v2_root / "setups").is_dir():
         raise MigrationError(
             f"{v2_root} has no setups/ directory: not a v2 config tree"

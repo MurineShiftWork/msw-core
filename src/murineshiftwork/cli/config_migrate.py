@@ -43,6 +43,23 @@ def _need_schema3() -> None:
         sys.exit(EXIT_USAGE)
 
 
+def _refuse_rules_inside(v2_dir: str, *rules: str) -> None:
+    """Refuse rules kept inside the v2 tree they migrate.
+
+    The rules live on a branch of their own, whose v2 files fall behind the branch the
+    rigs commit to; migrating that checkout would carry its stale subject state.
+    """
+    root = Path(v2_dir).resolve()
+    for rule in rules:
+        if Path(rule).resolve().is_relative_to(root):
+            print(
+                f"Error: {rule} is inside the v2 tree {v2_dir}: migrate a checkout of "
+                "the branch the rigs commit to, with the rules from another checkout",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_USAGE)
+
+
 def run_config_migrate(
     v2_dir: str = "",
     map_file: str = "",
@@ -57,6 +74,7 @@ def run_config_migrate(
     _need_schema3()
     from murineshiftwork.logic.migrate import tree
 
+    _refuse_rules_inside(v2_dir, map_file, aliases_file)
     map_data = _read(map_file, "migration map")
     aliases = _read(aliases_file, "alias table")
     try:
