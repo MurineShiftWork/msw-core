@@ -180,6 +180,9 @@ class BindError(Exception):
 
     def __init__(self, problems: list[str]):
         self.problems = list(problems)
+        if len(self.problems) == 1:  # one reason: one line
+            super().__init__(f"the run cannot be bound on this host: {problems[0]}")
+            return
         super().__init__(
             "the run cannot be bound on this host:\n"
             + "\n".join(f"  - {p}" for p in problems)

@@ -702,3 +702,7 @@ def test_bind_refuses_an_undeclared_flush_valve(run: Any) -> None:
     assert exc.value.problems == [
         "flush valves [6] are not on box box of rig (-ts); the box declares [1]"
     ]
+    assert str(exc.value) == (
+        "the run cannot be bound on this host: flush valves [6] are not on box "
+        "box of rig (-ts); the box declares [1]"
+    )
