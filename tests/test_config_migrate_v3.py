@@ -963,3 +963,90 @@ def test_update_needs_a_schema_3_tree(v2: Path, tmp_path: Path, capsys) -> None:
         _cli(v2, tmp_path, "--update", str(tmp_path / "nothing"))
     assert exc.value.code == 2
     assert "not a schema 3 tree" in capsys.readouterr().err
+
+
+# --- a preset's own valve list; pinned expected values --------------------------------
+
+
+def _valve_setup(v2: Path) -> tuple[dict, dict]:
+    aliases = copy.deepcopy(ALIASES)
+    aliases["tasks"]["flush-task"] = {
+        "procedure": "flush",
+        "keys": {
+            "VALVES": {
+                "status": "renamed",
+                "to": "procedures.flush.settings.valves",
+                "levels": "modes",
+                "from": ["entities.box.valves"],
+                "bind": {"rule": "box_valves"},
+            },
+        },
+    }
+    _write(
+        v2 / "tasks" / "flush-task" / "task.yaml",
+        {"default": {"VALVES": [1]}, "mode": {"seq": {"VALVES": [3, 1, 2]}}},
+    )
+    map_data = _map(
+        procedures={
+            "flush": {
+                "requires": ["bpod", "box"],
+                "from_task": "flush-task",
+                "settings": {},
+                "presets": {"seq": {"valves": [3, 1, 2]}},
+            }
+        },
+    )
+    box = map_data["machines"]["rig-a"]["boxes"]["box-a"]
+    for n in (2, 3):
+        box["ports"][n] = {"reward": {"modality": "liquid", "substance": "water"}}
+    setup = yaml.safe_load((v2 / "setups" / "setup-a.yaml").read_text())
+    setup["calibrations"]["bpod_valve"].update({"2": CAL["1"], "3": CAL["1"]})
+    _write(v2 / "setups" / "setup-a.yaml", setup)
+    return map_data, aliases
+
+
+def test_a_preset_keeps_its_valve_order_and_no_preset_opens_every_valve(
+    v2: Path, tmp_path: Path
+) -> None:
+    from murineshiftwork.config.frozen import thaw
+
+    from murineshiftwork.logic.migrate.view import RunView, v2_task_settings
+
+    map_data, aliases = _valve_setup(v2)
+    plan = _plan(v2, map_data, aliases)
+    assert plan.ok, plan.refusals
+    assert any("default.VALVES = [1] not written" in n for n in plan.notes)
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    packages = tmp_path / "packages"
+    _write(packages / "flush-task" / "task.yaml", {"default": {"VALVES": [1]}})
+    checker = eq.Equivalence(out, map_data, aliases, eq.find_task_dirs([packages]))
+
+    def valves(mode: str) -> list:
+        combo = {"setup": "setup-a", "subject": SUBJECT, "task": "flush-task"}
+        run = checker.resolve_combo({**combo, "mode": mode})
+        view = RunView(
+            task="flush-task",
+            settings=thaw(run.settings),
+            requires=tuple(run.requires),
+            uses=thaw(run.uses),
+            devices=thaw(run.devices),
+            boxes=thaw(run.boxes),
+            host_paths={},
+            procedure="flush",
+        )
+        return v2_task_settings(checker.table, view)["VALVES"]
+
+    assert valves("seq") == [3, 1, 2]
+    assert valves("") == [1, 2, 3]  # the package default's list is not carried
+
+
+def test_values_pin_the_exact_difference(v2: Path, tmp_path: Path) -> None:
+    entry = {"id": "pin", "keys": ["n_trials"], "values": [{"v2": 50, "v3": 10}]}
+    checker = _checker(v2, tmp_path, _map(expected_differences=[entry]))
+    combo = {"setup": "setup-a", "task": "task-a"}
+    assert checker.match(combo, eq.Diff("n_trials", "changed", 50, 10)) == "pin"
+    assert checker.match(combo, eq.Diff("n_trials", "changed", 50, 11)) is None
+    assert checker.match(combo, eq.Diff("n_trials", "added", None, 10)) is None
+    with pytest.raises(ValueError, match="values"):
+        eq.check_rewrite({"id": "x", "values": [{"v2": 1}]})

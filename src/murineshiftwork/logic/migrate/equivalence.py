@@ -33,6 +33,10 @@ An entry of ``expected_differences`` names what it explains:
   the schema 3 value. Without ``rewrite`` an entry accepts any value of its keys, so
   an entry whose keys carry more than the intended change (a camera group holds
   every unit's hardware id) should rewrite.
+- ``values`` pins whole values: a list of ``{v2: A, v3: B}`` pairs, and the entry
+  explains a difference only when its v2 and schema 3 values equal one pair
+  (``v2: null`` for an ``added`` key). For a short value (a valve list, a barcode
+  duration) the pair is the whole decision.
 
 A rewrite rule applies to every string in the v2 value (in mappings and lists):
 
@@ -192,7 +196,7 @@ def load_package(
     proc = table.procedure(task)
 
     def level(block: Any, label: str) -> dict:
-        conv = convert_block(table, task, block)
+        conv = convert_block(table, task, block, label.startswith("mode."))
         for key in conv.unaliased:
             problems.append(f"package {task}: {label}.{key}: no alias")
         if not proc:
@@ -593,6 +597,11 @@ class Equivalence:
                     and same(rewrite(diff.v2, entry["rewrite"]), diff.v3)
                 ):
                     continue
+                if "values" in entry and not any(
+                    same(pair.get("v2"), diff.v2) and same(pair.get("v3"), diff.v3)
+                    for pair in entry["values"]
+                ):
+                    continue
             if entry.get("kinds") and diff.kind not in entry["kinds"]:
                 continue
             if not _selected(entry.get("setups"), combo["setup"]):
@@ -657,12 +666,24 @@ REWRITE_KEYS = frozenset({"from", "prefix", "to", "field"})
 
 
 def check_rewrite(entry: Mapping) -> None:
-    """Refuse an ``expected_differences`` entry's malformed ``rewrite`` rules.
+    """Refuse an ``expected_differences`` entry's malformed ``rewrite`` rules or
+    ``values`` pairs.
 
     Raises:
         ValueError: a rule is not a mapping, has unknown keys, or has not exactly
-            one of ``from`` and ``prefix`` and a string ``to``.
+            one of ``from`` and ``prefix`` and a string ``to``; ``values`` is not a
+            non-empty list of ``{v2, v3}`` mappings.
     """
+    pairs = entry.get("values")
+    if pairs is not None and (
+        not isinstance(pairs, list)
+        or not pairs
+        or any(not isinstance(p, Mapping) or set(p) != {"v2", "v3"} for p in pairs)
+    ):
+        raise ValueError(
+            f"expected_differences {entry.get('id')!r}: values is a non-empty list "
+            "of {v2: ..., v3: ...}"
+        )
     rules = entry.get("rewrite")
     if rules is None:
         return

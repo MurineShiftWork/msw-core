@@ -10,6 +10,10 @@ or a mapping set as a whole is one key. Each entry has a ``status``:
   uses or the host file, and ``bind`` says how the v2 value is rebuilt;
 - ``dropped``: not carried.
 
+A ``moved`` or ``renamed`` entry may also hold ``bind`` (the rule that gives the
+value when no level sets it) and ``levels: modes`` (carried from a mode or preset
+block only; at a default level the value is left to the bind rule).
+
 Lookup precedence per task, lowest first: ``common``, the task's ``moved``,
 ``moved_unread`` and ``procedure_moved`` lists, the task's ``keys``. Patterns apply only
 to keys nothing else names.
