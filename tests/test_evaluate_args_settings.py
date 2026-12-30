@@ -352,7 +352,7 @@ def test_outdated_subject_config_refuses_the_run(run_evaluate, version):
     if version is not None:
         raw["schema_version"] = version
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    with pytest.raises(RunRefusedError, match="msw config migrate-subjects"):
+    with pytest.raises(RunRefusedError, match="msw config migrate"):
         run_evaluate()
     assert not (run_evaluate.config_dir.parent / "data").exists()  # no session folder
 

@@ -1033,22 +1033,28 @@ def print_run_summary(prepared: PreparedRun) -> None:
     """Log the start summary (INFO, so the console and the log both have it), then
     print a table of the essential overrides, each with the value in force, where
     it came from and what it replaced."""
+    for line in summary_lines(prepared):
+        logger.info("%s", line)
+    print_overrides(prepared.overrides)
+
+
+def print_overrides(overrides: Sequence[Any]) -> None:
+    """Print the table of essential overrides (``Resolution.overrides``): each
+    parameter with the value in force, where it came from and what it replaced."""
     from rich import get_console
     from rich.table import Table
 
-    for line in summary_lines(prepared):
-        logger.info("%s", line)
-    if not prepared.overrides:
+    if not overrides:
         return
     console = get_console()
     table = Table(
-        title=f"Essential parameters overridden ({len(prepared.overrides)})",
+        title=f"Essential parameters overridden ({len(overrides)})",
         title_justify="left",
         show_lines=False,
     )
     for column in ("parameter", "value", "from", "replaced"):
         table.add_column(column, overflow="fold")
-    for o in prepared.overrides:
+    for o in overrides:
         table.add_row(
             o.pointer,
             repr(o.value),

@@ -1,0 +1,236 @@
+"""msw config validate, show and where on a small schema 3 tree, read as msw run
+reads it; and the retired v2 config commands."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("murineshiftwork.config.layered")
+
+from murineshiftwork.cli import run_cli  # noqa: E402
+from murineshiftwork.cli.config_v3 import run_key, validate, where  # noqa: E402
+
+FILES = {
+    "machines/rig-a.yaml": """\
+schema_version: 3
+machines:
+  rig-a:
+    devices:
+      bpod: {type: bpod, port: COM1}
+    boxes:
+      box-a: {}
+""",
+    "setups/setup-a.yaml": """\
+schema_version: 3
+setups:
+  setup-a:
+    machine: rig-a
+    uses: {bpod: bpod, box: box-a}
+    settings:
+      barcode: {bit_duration_s: 0.05}
+""",
+    "subjects/s001_m0001.yaml": """\
+schema_version: 3
+subjects:
+  s001_m0001:
+    identity: {subject_id: s001}
+tasks:
+  task-a:
+    settings:
+      reward: 3
+""",
+    "tasks/task-a.yaml": """\
+schema_version: 3
+tasks:
+  task-a:
+    settings:
+      reward: 2
+      window: 1
+    modes:
+      probe:
+        window: 5
+""",
+    ".msw/aliases.yaml": """\
+alias_version: 1
+common: {}
+tasks:
+  task-a:
+    keys:
+      reward_ul: {status: renamed, to: settings.tasks.task-a.reward}
+    moved: [window]
+""",
+}
+
+
+@pytest.fixture
+def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "tree"
+    for rel, text in FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    # no host file and no v2 machine config reach the tests
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "home" / "none.yaml"))
+    monkeypatch.delenv("MSW_CONFIG_DIR", raising=False)
+    return root
+
+
+def _exit(argv: list[str]) -> int:
+    with pytest.raises(SystemExit) as info:
+        run_cli(argv)
+    return int(info.value.code or 0)
+
+
+def test_a_clean_tree_validates(tree: Path, capsys) -> None:
+    run_cli(["config", "validate", "-cd", str(tree), "-t", "task-a", "--mode", "probe"])
+    out = capsys.readouterr().out
+    assert out.strip().endswith("checked 2 setup(s)/run(s): no problems")
+
+
+def test_every_broken_file_is_reported_with_its_line(tree: Path, capsys) -> None:
+    (tree / "setups" / "setup-b.yaml").write_text(
+        "schema_version: 3\nsetups:\n  setup-b: [\n", encoding="utf-8"
+    )
+    (tree / "subjects" / "s002_m0002.yaml").write_text(
+        "schema_version: 2\nsubjects: {}\n", encoding="utf-8"
+    )
+    assert _exit(["config", "validate", "-cd", str(tree)]) == 1
+    out = capsys.readouterr().out
+    assert "error: setups/setup-b.yaml:4: while parsing a flow node expected" in out
+    assert "subjects/s002_m0002.yaml: schema_version is 2" in out
+    assert out.strip().endswith("2 problem(s)")
+
+
+def test_document_problems_name_the_file(tree: Path) -> None:
+    (tree / "setups" / "setup-b.yaml").write_text(
+        "schema_version: 3\nsetups:\n  setup-b: {machine: rig-z}\n", encoding="utf-8"
+    )
+    found = validate(str(tree))
+    assert found.problems and "setup-b" in " ".join(found.problems)
+
+
+def test_a_run_setting_the_task_would_not_see_is_a_problem(tree: Path) -> None:
+    path = tree / "subjects" / "s001_m0001.yaml"
+    path.write_text(path.read_text() + "      rewrad: 4\n", encoding="utf-8")
+    assert validate(str(tree)).problems == []  # only a run of the task sees it
+    found = validate(str(tree), task="task-a")
+    (problem,) = found.problems
+    assert problem.startswith("setup-a/s001_m0001/task-a: ")
+    assert "settings.tasks.task-a.rewrad (subjects/s001_m0001.yaml:9)" in problem
+
+
+def test_names_given_must_exist(tree: Path) -> None:
+    found = validate(str(tree), setup="setup-z", subject="s009", task="task-z")
+    assert found.problems == [
+        "no setup 'setup-z' in the config",
+        "no subject 's009' in the config",
+        "no task 'task-z' in the alias table",
+    ]
+
+
+def test_a_subject_without_a_task_is_refused_in_one_line(tree: Path, caplog) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert _exit(["config", "validate", "-cd", str(tree), "-s", "s001"]) == 1
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert record.getMessage().endswith("give -t TASK too")
+
+
+def test_show_names_the_level_file_and_line_of_each_value(tree: Path, capsys) -> None:
+    run_cli(
+        [
+            "config", "show", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a",
+            "-s", "s001_m0001", "--mode", "probe", "-ts", "barcode.bit_duration_s=0.04",
+            "--json",
+        ]
+    )  # fmt: skip
+    values = {v["key"]: v for v in json.loads(capsys.readouterr().out)["values"]}
+    reward = values["settings.tasks.task-a.reward"]
+    assert (reward["value"], reward["level"]) == (3, "subject")
+    assert (reward["file"], reward["line"]) == ("subjects/s001_m0001.yaml", 8)
+    window = values["settings.tasks.task-a.window"]
+    assert (window["value"], window["level"]) == (5, "mode")
+    barcode = values["settings.barcode.bit_duration_s"]
+    assert (barcode["value"], barcode["level"]) == (0.04, "run")
+    assert "run_id" not in values
+
+
+def test_show_without_a_task_is_the_setups_check_run(tree: Path, capsys) -> None:
+    run_cli(["config", "show", "-cd", str(tree), "--setup", "setup-a", "--key", "uses"])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "setup setup-a: check run (machine and setup levels)"
+    assert any(
+        line.startswith("uses.bpod") and "setups/setup-a.yaml:5" in line for line in out
+    )
+
+
+def test_where_lists_every_level_writing_a_key(tree: Path) -> None:
+    found = {(w, level) for w, level, _, _ in where("window", str(tree))}
+    assert found == {
+        ("tasks/task-a.yaml:6", "task"),
+        ("tasks/task-a.yaml:9", "mode probe"),
+    }
+    levels = [level for _, level, _, _ in where("reward", str(tree))]
+    assert levels == ["task", "subject s001_m0001"]  # in load order
+
+
+def test_where_says_when_a_later_file_replaced_a_value(
+    tree: Path, tmp_path: Path
+) -> None:
+    extra = tmp_path / "run.yaml"
+    extra.write_text(
+        "schema_version: 3\ntasks:\n  task-a:\n    settings:\n      window: 9\n",
+        encoding="utf-8",
+    )
+    found = where("tasks.task-a.settings.window", str(tree), [str(extra)])
+    assert [(w.split(":")[0], level, v) for w, level, _, v in found] == [
+        ("tasks/task-a.yaml", "task", "<replaced by cli:-f[0]:run.yaml>"),
+        ("tasks/task-a.yaml", "mode probe", 5),
+        ("cli", "task", 9),
+    ]
+
+
+def test_where_exits_1_when_nothing_writes_the_key(tree: Path, capsys) -> None:
+    assert _exit(["config", "where", "nothing.here", "-cd", str(tree)]) == 1
+    assert "no file or package default writes it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (("tasks", "t", "settings", "a"), ("settings.tasks.t.a", "task")),
+        (("tasks", "t", "modes", "m", "a"), ("settings.tasks.t.a", "mode m")),
+        (
+            ("procedures", "p", "presets", "q", "v"),
+            ("settings.procedures.p.v", "preset q"),
+        ),
+        (("setups", "S", "settings", "barcode"), ("settings.barcode", "setup S")),
+        (
+            ("subjects", "s", "tasks", "t", "settings", "a"),
+            ("settings.tasks.t.a", "subject s"),
+        ),
+        (("subjects", "s", "state", "tasks", "t"), ("state.tasks.t", "state s")),
+        (("machines", "m", "devices", "bpod"), None),
+    ],
+)
+def test_run_key_names_a_file_path_as_a_run_names_it(path, expected) -> None:
+    assert run_key(path) == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["config", "upgrade", "--all", "--yes"],
+        ["config", "migrate-subjects", "--dry-run"],
+        ["configs", "archive", "subjects/x.yaml"],
+    ],
+)
+def test_retired_commands_point_to_migrate(argv, capsys) -> None:
+    assert _exit(argv) == 1
+    err = capsys.readouterr().err.strip()
+    assert err.count("\n") == 0
+    name = " ".join(argv[:2]) if argv[0] == "config" else "configs"
+    assert err.startswith(f"msw {name}: ") and "msw config migrate" in err

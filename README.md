@@ -154,36 +154,52 @@ where the run's state goes (`--state-to`). A simulated run records the update in
 the session and never applies it (`state_apply` lists it as `not applied:
 simulated run`).
 
-## Rig sign-off commands
-
-Three commands for checking a rig PC (Windows or Linux) without starting a run. Each
-prints a table, or JSON with `--json`, and has the exit codes listed below it.
-`msw config validate` and `msw doctor` read v2 setup and subject files only: on a
-schema 3 tree they say `not available for schema 3 yet`.
-
-### `msw config validate`
+## Checking and inspecting the config
 
 ```sh
-msw config validate [--setup <setup> | --all] [--subjects] [--check-ports] [--strict] [--json]
+msw config validate [--setup <setup>] [-t <task> [-s <subject>] [--mode <mode>]]
+        [-cd DIR] [-f FILE ...] [--json]
+msw config show --setup <setup> [-t <task> [-s <subject>] [--mode <mode>] [-ts K=V ...]]
+        [--key <key>] [-cd DIR] [-f FILE ...] [--json]
+msw config where <key> [-cd DIR] [-f FILE ...] [--json]
 ```
 
-Loads each setup YAML (every one by default) and with `--subjects` every subject YAML
-through the pydantic models a run uses (subjects after the in-memory schema
-migration), so a file that passes loads in a run. Per file it reports `error`s (YAML
-or model errors, a subject `schema_version` newer than this software, a valve
-calibration without points) and `warning`s (`name` not matching the file name, a
-subject `schema_version` missing or older, `task_overrides` for tasks not installed on
-this machine, a Bpod setup without `bpod_valve` calibrations, calibrations older than
-`stale_days`). `--check-ports` with `--setup` also resolves every device port of that
-setup on this machine: an unresolvable `port_by_path` or a missing `/dev` node is an
-error; a Windows `COM` port cannot be checked without opening it and is accepted.
-Without `--setup` ports are not checked and the report says so: a config dir shared
-by several machines does not say which setups run here. Which valves a task rewards is
-not checked: setups name no tasks of their own.
+The three read the config as `msw run` reads it (the tree from `-cd` or the host
+file's `paths.config`, then the `-f` files) through the run's own loader and resolve,
+and bind nothing: they work for any machine's setup, on any host.
 
-Use: on the machine that holds the configs, before a sign-off, and per rig with
-`--setup <setup> --check-ports`. Exit codes: `0` no errors (no warnings either with
-`--strict`), `1` findings, `2` config dir or setup not found, or nothing to validate.
+`validate` reports every problem it finds, one per line with its file and line, and
+exits `1` on any. It checks each file on its own (YAML, `schema_version`, sections,
+the single-owner rule); when every file passes, the whole document (names defined
+twice, protected keys, endpoints, shapes, the models and the installed packages'
+claims), the task packages against the alias table, and a check run of every setup
+(devices, `uses`, the camera configs referenced). With `-t` it also resolves every run
+of that task on those setups and on every subject (or `-s`), as `msw run` would,
+including settings the task would not see. A later stage runs only when the earlier
+one passes, so one broken file is not reported again as every name it defines.
+
+`show` resolves the run `msw run` would resolve (without `-t`: the setup's check run,
+machine and setup levels), prints every value with the level, file and line that set
+it, and then the table of essential parameters a later level overrode, as the run
+prints it at its start. `-ts` values show as level `run`, `cli:--set`.
+
+`where` lists every file and level that writes a key, and the task packages'
+defaults. The key is given as `show` prints it (`settings.tasks.sequence.reward.amount`),
+without `settings.` (`barcode.bit_duration_s`), relative to a task's block as `-ts`
+takes it (`stop.max_trials`), or as a file writes it
+(`tasks.sequence.settings.reward.amount`, `machines.rig-a.devices.bpod.port`). A value a
+later `-f` file replaced says so. Exit `1` when nothing writes the key.
+
+`msw config upgrade`, `msw config migrate-subjects` and `msw configs` worked on the v2
+layout only and are retired: each prints one line pointing to `msw config migrate`.
+
+## Rig sign-off commands
+
+Two commands for checking a rig PC (Windows or Linux) without starting a run. Each
+prints a table, or JSON with `--json`, and has the exit codes listed below it.
+`msw doctor` reads v2 setup and subject files only: on a schema 3 tree it says
+`not available for schema 3 yet`. The config itself is checked with
+`msw config validate` (above).
 
 ### `msw cameras reset`
 

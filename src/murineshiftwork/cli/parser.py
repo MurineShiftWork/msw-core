@@ -1,3 +1,4 @@
+import sys
 from argparse import (
     SUPPRESS,
     Action,
@@ -11,19 +12,17 @@ from murineshiftwork.cli.action import run_action
 from murineshiftwork.cli.calibration import run_calibration
 from murineshiftwork.cli.cameras import run_cameras_check
 from murineshiftwork.cli.cameras_reset import run_cameras_reset
-from murineshiftwork.cli.config import (
-    run_config_migrate_subjects,
-    run_config_show,
-    run_config_upgrade,
-)
 from murineshiftwork.cli.config_migrate import (
     run_config_diff,
     run_config_edits,
     run_config_equivalence,
     run_config_migrate,
 )
-from murineshiftwork.cli.config_validate import run_config_validate
-from murineshiftwork.cli.configs import run_configs_archive
+from murineshiftwork.cli.config_v3 import (
+    run_config_show,
+    run_config_validate,
+    run_config_where,
+)
 from murineshiftwork.cli.defaults import (
     available_tasks,
 )
@@ -140,7 +139,9 @@ def _add_session_args(parser):
     )
 
 
-def _add_config_args(parser, *, files: bool = True, state: bool = True):
+def _add_config_args(
+    parser, *, files: bool = True, state: bool = True, host_set: bool = True
+):
     """The schema 3 config of a command: the tree, the run's own files, host values."""
     g = parser.add_argument_group(
         "Configuration",
@@ -188,6 +189,8 @@ def _add_config_args(parser, *, files: bool = True, state: bool = True):
             "Default: the host file's policy.state_write, else tree with a tree, "
             "return without",
         )
+    if not host_set:
+        return
     g.add_argument(
         "--host-set",
         action="append",
@@ -297,6 +300,28 @@ def _add_dev_args(parser):
             "updates are recorded, never applied"
         ),
     )
+
+
+#: commands of the v2 config layout with no schema 3 meaning: each prints one line
+RETIRED = (
+    "retired with the v2 config layout; schema 3 trees are written by msw config "
+    "migrate"
+)
+
+
+def run_retired(command: str = "", subcommand: str = "", **_) -> None:
+    name = " ".join(p for p in (command, subcommand) if p)
+    print(f"msw {name}: {RETIRED}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _add_retired(sub_parsers, name: str) -> None:
+    """A command kept only to say it is retired (any arguments are taken)."""
+    p = sub_parsers.add_parser(
+        name, help=f"Retired: {RETIRED}", add_help=False, prefix_chars="\x00"
+    )
+    p.add_argument("rest", nargs="*", help=SUPPRESS)  # no prefix: options too
+    p.set_defaults(func=run_retired)
 
 
 def make_subparser_init(sub_parsers):
@@ -685,133 +710,144 @@ def make_subparser_post(sub_parsers):
 def make_subparser_config(sub_parsers):
     p = sub_parsers.add_parser(
         "config",
-        help="Inspect and upgrade config overlays",
+        help="Check, inspect and migrate the config",
         formatter_class=ArgparseFormatter,
         description=dedent(
             """\
-            Config overlay management.
+            Schema 3 config: validate, show and where read the config the way
+            msw run does (-cd or the host file's paths.config, then -f files)
+            and bind nothing, so they work for any machine's setup.
 
             Commands:
-              msw config show                  Paths + the host file
-              msw config show subject <name>   Show a resolved subject/setup/task config
-              msw config upgrade task <name>   Add new bundled-default keys to a task overlay
-              msw config upgrade --all         Upgrade every task overlay in the config dir
-              msw config validate [--setup X]  Check setups (and --subjects) against the models
+              msw config validate [--setup S] [-t T [-s SUBJ] [--mode M]]
+                                               Report every problem, with file:line
+              msw config show --setup S [-t T -s SUBJ --mode M -ts K=V]
+                                               A run's resolved values and where
+                                               each was set
+              msw config where KEY             Every file and level writing KEY
               msw config migrate <v2 dir> --map M --aliases A [--write DIR]
-                                               Plan (or write) the schema 3 tree of a v2 tree
+                                               Plan (or write) the schema 3 tree of
+                                               a v2 tree
               msw config equivalence <v3 dir> <baseline> --map M --aliases A
-                                               Compare a migrated tree with a v2 baseline
-
-            On a schema 3 tree only migrate, equivalence, diff and edits run; the
-            others say "not available for schema 3 yet".
-
-            User values are preserved; only keys new in the bundled task.yaml are added
-            (a timestamped .bak is written first). Use --dry-run to preview.
+                                               Compare a migrated tree with a v2
+                                               baseline
 
             Examples:
-              msw config upgrade task sequence --dry-run
-              msw config upgrade task sequence --yes
-              msw config upgrade --all
+              msw config validate -t sequence --setup setup-a
+              msw config show --setup setup-a -t sequence -s s001_m0001 --mode probe
+              msw config where reward.amount
             """
         ),
         epilog=_CREDIT_EPILOG,
     )
     sub = p.add_subparsers(metavar="subcommand", dest="subcommand")
     sub.required = True
-    psh = sub.add_parser(
-        "show",
-        help="Print resolved config/data paths, the main config, or a named "
-        "subject/setup/task config",
-    )
-    psh.add_argument(
-        "kind",
-        nargs="?",
-        default="",
-        help="subject | setup | task (omit for the path/main-config summary)",
-    )
-    psh.add_argument("name", nargs="?", default="", help="Config name (with a kind)")
-    psh.add_argument(
-        "--raw",
-        action="store_true",
-        help="Show the on-disk file instead of the resolved/validated config",
-    )
-    psh.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    psh.set_defaults(func=run_config_show)
-    pu = sub.add_parser(
-        "upgrade", help="Add new bundled-default keys to config overlays"
-    )
-    pu.add_argument(
-        "kind",
-        nargs="?",
-        default="task",
-        choices=["task", "setup", "subject"],
-        help="Config kind to upgrade (default: task)",
-    )
-    pu.add_argument(
-        "name", nargs="?", default="", help="Config name (e.g. a task name)"
-    )
-    pu.add_argument("--all", action="store_true", help="Upgrade every task overlay")
-    pu.add_argument(
-        "--dry-run", action="store_true", dest="dry_run", help="Preview without writing"
-    )
-    pu.add_argument("--yes", action="store_true", help="Apply without confirmation")
-    pu.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    pu.set_defaults(func=run_config_upgrade)
-
-    pm = sub.add_parser(
-        "migrate-subjects",
-        help="Upgrade every subject config to the current schema (adds task_state; "
-        "seeds the sequence level from start_level)",
-    )
-    pm.add_argument(
-        "--dry-run", action="store_true", dest="dry_run", help="Preview without writing"
-    )
-    pm.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    pm.set_defaults(func=run_config_migrate_subjects)
 
     pv = sub.add_parser(
         "validate",
-        help="Check setup (and subject) configs through the config models",
+        help="Report every problem of the config, each with its file and line",
         formatter_class=ArgparseFormatter,
         description=dedent(
             """\
-            Load setup YAMLs (and with --subjects every subject YAML) through the
-            models a run uses and report per file: model errors, name/file mismatch,
-            subject schema_version missing/older/newer, task_overrides for tasks not
-            installed here, missing or stale valve calibrations, and with
-            --check-ports device ports that do not resolve on this machine.
-            Ports are checked only for the setup given with --setup: a config
-            dir shared by several machines does not say which setups run here.
+            Checks each file on its own (YAML, schema version, sections, the
+            single-owner rule); when all pass, the whole document (unique names,
+            protected keys, endpoints, shapes, installed packages' claims), the
+            task packages against the alias table and a check run of every setup
+            (or --setup). With -t, every run of that task on those setups and on
+            every subject (or -s) is resolved as msw run resolves it, settings the
+            task would not see included. Nothing is bound: setups of any machine
+            are checked.
 
-            Exit codes: 0 no errors (no warnings either with --strict), 1 findings,
-            2 config dir or setup not found.
+            Exit codes: 0 no problem, 1 a problem.
             """
         ),
         epilog=_CREDIT_EPILOG,
     )
-    target = pv.add_mutually_exclusive_group()
-    target.add_argument(
-        "--setup", type=str, default="", help="Validate only this setup"
-    )
-    target.add_argument(
-        "--all", action="store_true", help="Validate every setup (the default)"
+    _add_config_args(pv, state=False, host_set=False)
+    pv.add_argument("--setup", type=str, default="", help="Check this setup only")
+    pv.add_argument(
+        "-s",
+        "--subject",
+        type=str,
+        default="",
+        help="With -t: check runs of this subject only (default: every subject)",
     )
     pv.add_argument(
-        "--subjects", action="store_true", help="Also validate every subject config"
+        "-t", "--task", type=str, default="", help="Also check the runs of this task"
     )
     pv.add_argument(
-        "--check-ports",
-        action="store_true",
-        dest="check_ports",
-        help="Resolve each device port of the --setup setup on this machine "
-        "(port_by_path, /dev nodes)",
+        "--mode",
+        dest="task_mode",
+        type=str,
+        default="",
+        metavar="MODE",
+        help="With -t: the task's mode (or a procedure's preset)",
     )
-    pv.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well")
     pv.add_argument(
         "--json", action="store_true", dest="as_json", help="Print the report as JSON"
     )
-    pv.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
     pv.set_defaults(func=run_config_validate)
+
+    psh = sub.add_parser(
+        "show",
+        help="A run's resolved values, each with the level, file and line that set it",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Resolves the run msw run would resolve for --setup, -t, -s and --mode
+            (and -ts), without binding, and prints every value with the level,
+            file and line that set it, then the essential parameters a later
+            level overrode (the table msw run prints at its start). Without -t:
+            the setup's check run (machine and setup levels).
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    _add_config_args(psh, state=False, host_set=False)
+    psh.add_argument("--setup", type=str, default="", help="Setup name")
+    psh.add_argument(
+        "-s",
+        "--subject",
+        type=str,
+        default="_test_subject",
+        help="Subject name (a task run)",
+    )
+    psh.add_argument("-t", "--task", type=str, default="", help="Task or procedure")
+    _add_task_mode_args(psh)
+    psh.add_argument(
+        "--key",
+        type=str,
+        default="",
+        help="Show only this key and the keys under it (settings.tasks.sequence)",
+    )
+    psh.add_argument(
+        "--json", action="store_true", dest="as_json", help="Print as JSON"
+    )
+    psh.set_defaults(func=run_config_show)
+
+    pw = sub.add_parser(
+        "where",
+        help="Every file and level that writes a key, and the packages' defaults",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            KEY as msw config show prints it (settings.tasks.sequence.reward.amount),
+            without the leading settings. (barcode.bit_duration_s), or as a file
+            writes it (tasks.sequence.settings.reward.amount,
+            machines.rig-a.devices.bpod.port). Lists each file:line, the level it
+            applies at, the key as written and its value; a value a later -f file
+            replaced says so. Exit 1 when nothing writes it.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    pw.add_argument("key", help="Dotted key")
+    _add_config_args(pw, state=False, host_set=False)
+    pw.add_argument("--json", action="store_true", dest="as_json", help="Print as JSON")
+    pw.set_defaults(func=run_config_where)
+
+    for name in ("upgrade", "migrate-subjects"):
+        _add_retired(sub, name)
 
     pmg = sub.add_parser(
         "migrate",
@@ -1182,43 +1218,7 @@ def make_subparser_doctor(sub_parsers):
 
 
 def make_subparser_configs(sub_parsers):
-    p = sub_parsers.add_parser(
-        "configs",
-        help="Manage files in the configs repo",
-        formatter_class=ArgparseFormatter,
-        description=dedent(
-            """\
-            Configs repo management.
-
-            Commands:
-              msw configs archive <path> ...   git mv config files into archive/
-
-            A file moves to archive/<original relative path> inside the configs repo
-            (e.g. subjects/s008.yaml -> archive/subjects/s008.yaml). Loaders never read
-            archive/. Moves are staged, not committed. Paths are relative to the current
-            directory or the configs repo.
-
-            Examples:
-              msw configs archive subjects/s008_x.yaml --dry-run
-              msw configs archive subjects/s008_x.yaml setups/old_rig.yaml
-            """
-        ),
-        epilog=_CREDIT_EPILOG,
-    )
-    sub = p.add_subparsers(metavar="subcommand", dest="subcommand")
-    sub.required = True
-    pa = sub.add_parser(
-        "archive",
-        help="Move config files into archive/ with git mv (no commit)",
-        formatter_class=ArgparseFormatter,
-        epilog=_CREDIT_EPILOG,
-    )
-    pa.add_argument("paths", nargs="+", metavar="path", help="Tracked config file(s)")
-    pa.add_argument(
-        "--dry-run", action="store_true", dest="dry_run", help="Preview without moving"
-    )
-    pa.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    pa.set_defaults(func=run_configs_archive)
+    _add_retired(sub_parsers, "configs")
 
 
 def make_subparser_tasks(sub_parsers):
