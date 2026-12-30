@@ -548,10 +548,9 @@ class V3Config:
 
         if setup not in self.bridge.document.setups:
             raise RunV3Error(f"no setup {setup!r} in the config")
-        kw: dict[str, Any] = {"claims": self.bridge.claims}
-        if self.bridge.load_reference is not None:
-            kw["load_reference"] = self.bridge.load_reference
-        run = resolve_layered(self.bridge.loaded, RunRequest.check_run(setup), **kw).run
+        run = resolve_layered(
+            self.bridge.loaded, RunRequest.check_run(setup), **check_run_kw(self.bridge)
+        ).run
         return bind(
             run,
             host,
@@ -592,6 +591,20 @@ class V3Config:
             )
 
         return present
+
+
+def check_run_kw(bridge: Any) -> dict[str, Any]:
+    """The resolve arguments of a setup's check run, as a run's: the tasks and
+    procedures the installed packages bring are known, so a setup or machine file
+    may write a block for a task the tree has no file of."""
+    kw: dict[str, Any] = {
+        "claims": bridge.claims,
+        "known_tasks": bridge.session_tasks,
+        "known_procedures": bridge.procedures,
+    }
+    if bridge.load_reference is not None:
+        kw["load_reference"] = bridge.load_reference
+    return kw
 
 
 def _host_paths(bound: Any, root: Path | None) -> dict[str, str]:

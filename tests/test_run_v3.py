@@ -755,3 +755,62 @@ def test_the_run_tree_is_the_config_path_of_the_run(tmp_path) -> None:
     }
     assert run_v3._host_paths(bound, None)["config"] == "/host/tree"
     assert run_v3._host_paths(SimpleNamespace(paths={}), None) == {"config": ""}
+
+
+_PACKAGE_ONLY_TREE = {
+    "machines/rig-a.yaml": """\
+schema_version: 3
+machines:
+  rig-a:
+    devices:
+      bpod: {type: bpod, port: COM1}
+    boxes:
+      box-a: {}
+""",
+    "setups/setup-a.yaml": """\
+schema_version: 3
+setups:
+  setup-a:
+    machine: rig-a
+    uses: {bpod: bpod, box: box-a}
+tasks:
+  task-b:
+    settings:
+      reward: 4
+""",
+    "tasks/task-a.yaml": """\
+schema_version: 3
+tasks:
+  task-a:
+    settings:
+      reward: 2
+""",
+    ".msw/aliases.yaml": """\
+alias_version: 1
+common: {}
+tasks:
+  task-a:
+    keys:
+      reward: {status: renamed, to: settings.tasks.task-a.reward}
+  task-b:
+    keys:
+      reward: {status: renamed, to: settings.tasks.task-b.reward}
+""",
+}
+
+
+def test_a_setup_check_knows_the_tasks_of_the_installed_packages(tmp_path) -> None:
+    # task-b has no file in the tree (its package brings it); the setup overlays it
+    from murineshiftwork.config.host import parse_host_file
+
+    root = tmp_path / "tree"
+    for rel, text in _PACKAGE_ONLY_TREE.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    config = run_v3.V3Config(root, aliases=root / ".msw" / "aliases.yaml")
+    host = parse_host_file(
+        {"schema_version": 3, "machine": "rig-a", "paths": {"data": str(tmp_path)}}
+    )
+    groups, bound = config.setup_check("setup-a", host=host)
+    assert groups == []
+    assert bound.run.setup.name == "setup-a"
