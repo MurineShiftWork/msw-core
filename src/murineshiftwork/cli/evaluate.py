@@ -233,7 +233,7 @@ def _refuse_missing_setup(args_dict: dict) -> None:
     known = sorted(p.stem for p in setups.glob("*.yaml"))
     raise SetupFileMissingError(
         f"setup {setup!r} has no file {setups / f'{setup}.yaml'}; setups: "
-        f"{', '.join(known) or 'none'} (msw setup create {setup} makes one)"
+        f"{', '.join(known) or 'none'} (msw setup new {setup} --machine M makes one)"
     )
 
 
@@ -839,7 +839,7 @@ def evaluate_args(args_dict=None):
                 raise RunRefusedError(
                     f"\n\n\tUnknown subject '{subject}'. Not found in "
                     f"{args_dict['config_dir']}/subjects/. "
-                    f"Register first: murineshiftwork subject add -s {subject}\n"
+                    f"Register first: msw subject new -s {subject}\n"
                 )
     else:
         raise ValueError(f"Unknown command: '{args_dict['command']}'")

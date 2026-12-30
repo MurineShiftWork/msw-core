@@ -142,7 +142,7 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
     if isinstance(exc, refused):
         return "refused"
     # a run, and the config commands that load the config as a run does
-    reads = args_dict.get("command") in ("run", "config")
+    reads = args_dict.get("command") in ("run", "config", "tasks", "setup", "subject")
     return "refused" if reads and isinstance(exc, _refusals()) else None
 
 
@@ -173,8 +173,6 @@ def _failure_message(exc: BaseException) -> str:
 #: migrate, equivalence, diff, edits) read both layouts and are not listed.
 _V2_ONLY: dict[str, frozenset[str] | None] = {
     "init": None,
-    "setup": None,
-    "subject": None,
     "doctor": None,
 }
 #: commands that take the schema 3 config (``-cd``, the host file, ``-f``)
@@ -185,6 +183,8 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "calibration": None,
     "config": frozenset({"validate", "show", "where"}),
     "tasks": frozenset({"list", "modes"}),
+    "setup": None,
+    "subject": None,
 }
 
 

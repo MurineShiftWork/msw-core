@@ -27,10 +27,9 @@ from murineshiftwork.cli.defaults import (
     available_tasks,
 )
 from murineshiftwork.cli.doctor import run_doctor
+from murineshiftwork.cli.entities import run_setup, run_subject
 from murineshiftwork.cli.execute import (
     run_init,
-    run_setup,
-    run_subject,
     run_task,
 )
 from murineshiftwork.cli.post import run_post_clean
@@ -349,81 +348,99 @@ def make_subparser_init(sub_parsers):
 def make_subparser_setup(sub_parsers):
     p = sub_parsers.add_parser(
         "setup",
-        help="Manage setup config files",
-        epilog=_CREDIT_EPILOG,
+        help="List, show and add setups of the config",
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            list and show read the config the way msw run does (-cd or the host
+            file's paths.config, then -f files). new writes setups/NAME.yaml in
+            the config tree, after checking the tree loads with it; it never
+            writes -f files or the host file.
+
+            Examples:
+              msw setup list --filter rig
+              msw setup show setup-a
+              msw setup new setup-b --machine rig-a --use bpod=bpod-1 --use box=box-a
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
     )
     p.add_argument(
         "subcommand",
-        choices=["create", "list", "rename"],
-        help="create: make a new skeleton YAML; list: show available setups; rename: rename a setup",
+        choices=["list", "show", "new", "create", "rename"],
+        help="list | show NAME | new NAME --machine M (create and rename are "
+        "refused with what to do instead)",
+    )
+    p.add_argument("name", nargs="?", default="", help="Setup name (show, new)")
+    p.add_argument("--machine", type=str, default="", help="new: the setup's machine")
+    p.add_argument(
+        "--use",
+        action="append",
+        default=[],
+        dest="uses",
+        metavar="ROLE=NAME",
+        help="new: the machine's device or box for a role (repeatable)",
     )
     p.add_argument(
-        "setup_name",
-        nargs="?",
-        default="",
-        help="Setup name (required for create / rename)",
-    )
-    p.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    p.add_argument(
-        "-f",
         "--filter",
         type=str,
         default="",
-        dest="filter",
-        help="Filter by partial name match (case-insensitive, list only)",
+        help="list: partial name match (case-insensitive)",
     )
-    p.add_argument(
-        "--new-name",
-        type=str,
-        default="",
-        dest="new_name",
-        help="New name (required for rename)",
-    )
-    p.add_argument("--force", action="store_true", default=False)
+    _add_config_args(p, state=False, host_set=False)
     p.set_defaults(func=run_setup)
 
 
 def make_subparser_subject(sub_parsers):
     p = sub_parsers.add_parser(
         "subject",
-        help="Manage subject YAML config files",
-        epilog=_CREDIT_EPILOG,
+        help="List, show and add subjects; set a subject's state",
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            list and show read the config the way msw run does (-cd or the host
+            file's paths.config, then -f files). new writes subjects/NAME.yaml in
+            the config tree, after checking the tree loads with it. set-state
+            changes the subject's state the way a run with --state-to tree does:
+            updates based on the subject's state revision, applied under
+            state/.lock to the state/ file holding the subject. Neither writes -f
+            files or the host file.
+
+            Examples:
+              msw subject list --filter s001
+              msw subject new -s s001_m0001_001 --project proj-a
+              msw subject set-state -s s001_m0001_001 -t sequence \\
+                  curriculum.levels.default.level=4
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
     )
     p.add_argument(
         "subcommand",
-        choices=["add", "list", "rename", "remove"],
-        help="add / list / rename / remove",
+        choices=["list", "show", "new", "set-state", "add", "rename", "remove"],
+        help="list | show | new | set-state (add, rename and remove are refused "
+        "with what to do instead)",
     )
     p.add_argument(
-        "-s",
-        "--subject",
-        type=str,
-        default="",
-        dest="subject",
-        help="Subject name",
+        "values",
+        nargs="*",
+        metavar="KEY=VALUE",
+        help="set-state: a dotted path in the task's state and its value (YAML)",
     )
+    p.add_argument("-s", "--subject", type=str, default="", help="Subject name")
     p.add_argument(
-        "--new-name",
-        type=str,
-        default="",
-        dest="new_name",
-        help="New name (required for rename)",
+        "-t", "--task", type=str, default="", help="set-state: the task whose state"
     )
-    p.add_argument("--project", type=str, default="")
-    p.add_argument("--experiment", type=str, default="")
-    p.add_argument("--comment", type=str, default="")
-    p.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    p.add_argument("--project", type=str, default="", help="new: project")
+    p.add_argument("--experiment", type=str, default="", help="new: experiment")
+    p.add_argument("--comment", type=str, default="", help="new: comment")
     p.add_argument(
-        "-f",
         "--filter",
         type=str,
         default="",
-        dest="filter",
-        help="Filter by partial name match (case-insensitive, list only)",
+        help="list: partial name match (case-insensitive)",
     )
-    p.add_argument("--force", action="store_true", default=False)
+    _add_config_args(p, state=False, host_set=False)
     p.set_defaults(func=run_subject)
 
 

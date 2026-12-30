@@ -177,7 +177,7 @@ def update_valve_calibration(
 
         raise SetupFileMissingError(
             f"Setup config not found: {path}; create the file first or run: "
-            f"msw setup create {setup_name}"
+            f"msw setup new {setup_name} --machine M"
         )
 
     is_valid, reason = new_calibration.check_quality()
@@ -243,7 +243,7 @@ def _load_or_seed_subject(
         raw = _migrate_subject_config(raw)
     else:
         _refuse_schema3_tree(config_dir)
-        # Same skeleton `msw subject add` writes (SubjectConfig's own defaults): keeps the two
+        # Same skeleton `msw subject new` writes (SubjectConfig's own defaults): keeps the two
         # "what does a brand-new subject look like" call sites from drifting apart again.
         # task_state is excluded: it's machine-written progress, added lazily by the state
         # writer via setdefault, not part of a fresh subject's skeleton.

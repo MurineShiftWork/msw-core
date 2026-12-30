@@ -56,13 +56,6 @@ def _refused(argv: list[str], caplog: pytest.LogCaptureFixture) -> str:
 
 
 V2_ONLY = [
-    ["subject", "add", "-s", "_test_new"],
-    ["subject", "rename", "-s", "s001_m0001", "--new-name", "x"],
-    ["subject", "remove", "-s", "s001_m0001"],
-    ["subject", "list"],
-    ["setup", "create", "setup-y"],
-    ["setup", "rename", "setup-x", "--new-name", "setup-y"],
-    ["setup", "list"],
     ["doctor", "--setup", "setup-x", "--skip-hardware"],
 ]
 
@@ -107,6 +100,8 @@ def v2_tree(tmp_path: Path) -> Path:
         ["config", "where", "barcode"],
         ["tasks", "list"],
         ["tasks", "modes", "sequence"],
+        ["setup", "list"],
+        ["subject", "new", "-s", "_test_new"],
     ],
     ids=lambda argv: " ".join(argv[:2]),
 )
@@ -129,7 +124,7 @@ def test_the_v2_default_config_dir_is_checked_too(
     tree, v2_tree, caplog, monkeypatch
 ) -> None:
     monkeypatch.setenv("MSW_CONFIG_DIR", str(v2_tree))
-    message = _refused(["subject", "add", "-s", "_test_new"], caplog)
+    message = _refused(["setup", "list"], caplog)
     assert message.endswith(f"{V2} ({v2_tree})")
 
 
