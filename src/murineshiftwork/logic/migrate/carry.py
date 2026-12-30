@@ -21,7 +21,8 @@ Every choice is reported.
 
 Writing touches only what changes: a file whose content is already what the update
 would write is left as is, so the tree's history shows real changes only. A generated
-file the new plan no longer holds is removed; a hand-written fragment (no migrate
+file the new plan no longer holds is removed, as are host files an older migration
+wrote into the tree (they are written outside it now); a hand-written fragment (no migrate
 header) in a section directory refuses the update, since regenerating would lose it.
 """
 
@@ -40,7 +41,6 @@ import yaml
 from murineshiftwork.logic.migrate.tree import (
     GENERATED,
     GITIGNORE,
-    RULES_DIR,
     SCHEMA_VERSION,
     SECTION_DIRS,
     MigrationError,
@@ -310,10 +310,13 @@ def update(
         if rel in wanted:
             continue
         top = rel.split("/", 1)[0]
-        if (top == STATE and path.suffix == ".yaml") or (
-            top in (*SECTION_DIRS, "host", RULES_DIR) and is_generated(path)
-        ):
+        if (
             # a state file whose content went to the per-subject or per-machine file
+            (top == STATE and path.suffix == ".yaml")
+            # host files: per host, written outside the tree now
+            or (top == "host" and path.suffix == ".yaml")
+            or is_generated(path)
+        ):
             path.unlink()
             out.removed.append(rel)
     for rel, data in sorted(wanted.items()):

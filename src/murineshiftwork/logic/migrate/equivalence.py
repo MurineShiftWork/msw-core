@@ -284,9 +284,12 @@ class Equivalence:
         *,
         source: Any = None,
         reference_root: Path | None = None,
+        host_dir: Path | None = None,
     ):
         """``source`` (a ``RunSource``) is recorded in every run. ``reference_root``
-        is where files referenced by devices are read from without a tree."""
+        is where files referenced by devices are read from without a tree.
+        ``host_dir`` holds the host files (``<machine>.yaml``, as migrate writes
+        them) whose ``paths`` the bind rules read."""
         from murineshiftwork.config import load_yaml
         from murineshiftwork.config.layered import load_layered
         from murineshiftwork.config.resolve import file_reference_loader
@@ -307,8 +310,7 @@ class Equivalence:
         for entry in self.expected:
             check_rewrite(entry)
         self.host_paths: dict[str, dict[str, str]] = {}
-        host_dir = self.root / "host" if self.root is not None else None
-        for path in sorted(host_dir.glob("*.yaml")) if host_dir else ():
+        for path in sorted(Path(host_dir).glob("*.yaml")) if host_dir else ():
             doc = load_yaml(path.read_text(encoding="utf-8"), path.name)
             self.host_paths[doc["machine"]] = dict(doc.get("paths") or {})
         relocations = {

@@ -786,10 +786,16 @@ def make_subparser_config(sub_parsers):
             Read a v2 config tree (setups/, subjects/, tasks/) with a migration map
             and a key alias table, and print what the schema 3 tree would hold. With
             --write the tree is written into an empty directory; every fragment is
-            loaded by the strict schema 3 loader first. Host-specific values go to
-            host/<machine>.yaml, the content of each machine's host file. The tree
-            keeps a copy of the rules in .msw/ (aliases.yaml, map.yaml and their
-            hashes in migrate.yaml), which runs read.
+            loaded by the strict schema 3 loader first. The tree keeps a copy of
+            the rules in .msw/ (aliases.yaml, map.yaml and their hashes in
+            migrate.yaml), which runs read.
+
+            Host-specific values (executable paths, service and camera agent
+            addresses, secret names) go to one host file per machine, in --hosts DIR
+            (default: <tree>.hosts beside the tree), never into the tree. Each is
+            what the rig copies to ~/.msw-machine.yaml; what it still needs by hand
+            (data path, an address, where a secret comes from) is printed per
+            machine and listed at the file's end.
 
             --update TREE regenerates an existing schema 3 tree in place and keeps
             the state its runs wrote: per subject task block and per valve
@@ -824,6 +830,12 @@ def make_subparser_config(sub_parsers):
         default="",
         metavar="TREE",
         help="Regenerate the schema 3 tree TREE in place, keeping its newer state/",
+    )
+    pmg.add_argument(
+        "--hosts",
+        default="",
+        metavar="DIR",
+        help="Write the host files here (default: <tree>.hosts)",
     )
     pmg.add_argument(
         "--extra-subjects",
@@ -875,6 +887,12 @@ def make_subparser_config(sub_parsers):
         metavar="DIR",
         help="Directory of <task>/task.yaml package defaults (before installed ones)",
     )
+    peq.add_argument(
+        "--hosts",
+        default="",
+        metavar="DIR",
+        help="The host files migrate wrote (host paths for the bind rules)",
+    )
     peq.add_argument("--report", default="", help="Write the Markdown report here")
     peq.add_argument(
         "--json", default="", dest="as_json", help="Write the counts as JSON here"
@@ -899,6 +917,12 @@ def make_subparser_config(sub_parsers):
             dest="task_dirs",
             metavar="DIR",
             help="Directory of <task>/task.yaml package defaults (before installed ones)",
+        )
+        p.add_argument(
+            "--hosts",
+            default="",
+            metavar="DIR",
+            help="The host files migrate wrote (host paths for the bind rules)",
         )
 
     pdiff = sub.add_parser(
