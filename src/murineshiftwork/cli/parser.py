@@ -36,7 +36,6 @@ from murineshiftwork.cli.execute import (
 from murineshiftwork.cli.post import run_post_clean
 from murineshiftwork.cli.tasks import (
     run_tasks_defaults,
-    run_tasks_init_configs,
     run_tasks_list,
     run_tasks_modes,
 )
@@ -1224,25 +1223,24 @@ def make_subparser_configs(sub_parsers):
 def make_subparser_tasks(sub_parsers):
     p = sub_parsers.add_parser(
         "tasks",
-        help="Inspect and initialise task configurations",
+        help="Inspect the installed tasks and their modes",
         formatter_class=ArgparseFormatter,
         description=dedent(
             """\
-            Task management utilities.
+            Task utilities. They work with the installed task packages alone; with
+            a config (-cd, the host file's paths.config, -f files, read as msw run
+            reads them) list and modes also show what the config defines.
 
             Commands:
-              msw tasks list                     List available tasks (marks overlay if present)
-              msw tasks defaults <task_name>     Print bundled task.yaml defaults
-              msw tasks modes <task_name>        List named modes and their overridden keys
-              msw tasks init-configs [name ...]  Copy bundled task.yaml(s) to config_dir/tasks/
+              msw tasks list                     List installed tasks
+              msw tasks defaults <task_name>     Print the package's task.yaml
+              msw tasks modes <task_name>        List the modes --mode accepts
 
             Examples:
               msw tasks list
               msw tasks list --filter opto
               msw tasks defaults optotagging
-              msw tasks modes probabilistic_switching_fixedsubjects
-              msw tasks init-configs
-              msw tasks init-configs optotagging sequence --force
+              msw tasks modes sequence -cd ~/msw-configs
             """
         ),
         epilog=_CREDIT_EPILOG,
@@ -1253,24 +1251,31 @@ def make_subparser_tasks(sub_parsers):
     # --- list ---
     pl = sub.add_parser(
         "list",
-        help="List available tasks",
+        help="List installed tasks; with a config, what it defines too",
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Installed tasks by group. With a config, a task the config defines
+            settings for is marked [config], one the config's alias table cannot
+            run is marked [not in the alias table], and tasks the config defines
+            that are not installed are listed apart.
+            """
+        ),
         epilog=_CREDIT_EPILOG,
     )
     pl.add_argument(
-        "-f",
         "--filter",
         type=str,
         default="",
         help="Filter by partial name (case-insensitive)",
     )
-    pl.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    _add_config_args(pl, state=False, host_set=False)
     pl.set_defaults(func=run_tasks_list)
 
     # --- defaults ---
     pd = sub.add_parser(
         "defaults",
-        help="Print bundled task.yaml for a task",
+        help="Print the package's task.yaml for a task",
         formatter_class=ArgparseFormatter,
         epilog=_CREDIT_EPILOG,
     )
@@ -1280,32 +1285,24 @@ def make_subparser_tasks(sub_parsers):
     # --- modes ---
     pm = sub.add_parser(
         "modes",
-        help="List named modes and their overridden keys for a task",
+        help="List the modes --mode accepts for a task",
         formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            The installed package's modes, with the keys each sets as the package
+            names them; with a config also the modes it defines
+            (tasks.<task>.modes, a procedure's procedures.<p>.presets), each with
+            its file and line and its schema 3 keys. A mode both define applies
+            the package's mode with the config's on top.
+            """
+        ),
         epilog=_CREDIT_EPILOG,
     )
     pm.add_argument("task", type=str, help="Task name or unique substring")
-    pm.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
+    _add_config_args(pm, state=False, host_set=False)
     pm.set_defaults(func=run_tasks_modes)
 
-    # --- init-configs ---
-    pi = sub.add_parser(
-        "init-configs",
-        help="Copy bundled task.yaml(s) to config_dir/tasks/ for local editing",
-        formatter_class=ArgparseFormatter,
-        epilog=_CREDIT_EPILOG,
-    )
-    pi.add_argument(
-        "tasks",
-        nargs="*",
-        metavar="task_name",
-        help="Task names to copy (default: all tasks)",
-    )
-    pi.add_argument("-cd", "--config-dir", type=str, default="", dest="config_dir")
-    pi.add_argument(
-        "--force", action="store_true", default=False, help="Overwrite existing files"
-    )
-    pi.set_defaults(func=run_tasks_init_configs)
+    _add_retired(sub, "init-configs")
 
 
 def parse_args(args=None):

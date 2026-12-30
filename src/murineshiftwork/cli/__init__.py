@@ -176,12 +176,6 @@ _V2_ONLY: dict[str, frozenset[str] | None] = {
     "setup": None,
     "subject": None,
     "doctor": None,
-    "tasks": frozenset({"list", "modes", "init-configs"}),
-}
-#: of those, the commands that also work without any config dir (installed
-#: packages only)
-_WITHOUT_CONFIG: dict[str, frozenset[str] | None] = {
-    "tasks": frozenset({"list", "modes"}),
 }
 #: commands that take the schema 3 config (``-cd``, the host file, ``-f``)
 _SCHEMA3: dict[str, frozenset[str] | None] = {
@@ -190,6 +184,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "action": None,
     "calibration": None,
     "config": frozenset({"validate", "show", "where"}),
+    "tasks": frozenset({"list", "modes"}),
 }
 
 
@@ -237,8 +232,6 @@ def _check_config_tree(args_dict: dict) -> None:
         raise V2TreeError(config_dir)
     if schema3:
         return  # the command reads the schema 3 config (logic/config_source.py)
-    if not config_dir and _named(_WITHOUT_CONFIG, args_dict):
-        return
     sub = args_dict.get("subcommand")
     if args_dict.get("command") == "calibration":
         sub = args_dict.get("action")  # calibration names its subcommand action
