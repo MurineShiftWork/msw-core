@@ -624,6 +624,32 @@ def test_camera_agent_addresses_move_to_the_host_file(v2: Path, tmp_path: Path) 
     assert written["settings"] == ensemble["settings"]
 
 
+def test_a_camera_config_is_named_relative_to_the_machine_file(
+    v2: Path, tmp_path: Path
+) -> None:
+    ensemble = {"agents": {"agent-a": {"api_url": "http://agent-a.example/api/v1"}}}
+    _write(v2 / "device_configs" / "cameras" / "a.cameras.yaml", ensemble)
+    data = _map()
+    data["machines"]["rig-a"]["devices"]["cams"] = {
+        "type": "cameras",
+        "backend": "rce",
+        "group": "rce",
+        "rce": {"config": "${paths.config}/device_configs/cameras/a.cameras.yaml"},
+    }
+    data["setups"]["setup-a"]["uses"]["cameras"] = ["cams"]
+    out = tmp_path / "v3"
+    _write_tree(v2, out, data)
+    machine = _body(out / "machines" / "rig-a.yaml")["machines"]["rig-a"]
+    (group,) = machine["devices"]["cams"]["groups"]
+    assert group["settings"]["config"] == "../device_configs/cameras/a.cameras.yaml"
+    combo = {"task": "task-a", "mode": "", "setup": "setup-a", "subject": SUBJECT}
+    run = eq.Equivalence(out, data, ALIASES, {}).resolve_combo(combo)
+    (group,) = run.devices["cams"]["groups"]
+    assert (
+        group["settings"]["config"]["file"] == "device_configs/cameras/a.cameras.yaml"
+    )
+
+
 def test_dropped_keys_are_noted(v2: Path) -> None:
     plan = _plan(v2)
     assert any("legacy_file" in note and "dropped" in note for note in plan.notes)
