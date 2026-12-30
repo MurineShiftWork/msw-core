@@ -9,6 +9,7 @@ on an already-running stream, so playback latency is ~one block.
 import threading
 
 import numpy as np
+import pytest
 
 from murineshiftwork.logic.sounds import StereoSound
 
@@ -190,3 +191,34 @@ def test_sounddevice_numpy_shape_warning_is_ignored_only_there():
     deprecated = np.lib.NumpyVersion(np.__version__) >= "2.5.0"
     # ours is reported, sounddevice's is not (none at all before NumPy 2.5)
     assert len(shape_warnings) == (1 if deprecated else 0)
+
+
+def test_a_simulated_run_never_opens_the_sound_device(monkeypatch):
+    """The sound server plays nothing under --simulate (the null backend), and a
+    task opening StereoSound itself is refused."""
+    from murineshiftwork.hardware.simulate_guard import SimulatedHardwareError
+    from murineshiftwork.logic import sound_server
+    from murineshiftwork.logic.sounds import StereoSound
+
+    monkeypatch.setenv("MSW_SIMULATE", "1")
+    started = {}
+
+    class _Proc:
+        def __init__(self, target, args, **kw):
+            started["open_audio"] = args[4]
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+    class _Ctx:
+        Queue = staticmethod(lambda: None)
+        Process = _Proc
+
+    monkeypatch.setattr(sound_server.mp, "get_context", lambda method: _Ctx())
+    sound_server.SoundServerClient()
+    assert started["open_audio"] is False
+    with pytest.raises(SimulatedHardwareError, match="sound device"):
+        StereoSound()
