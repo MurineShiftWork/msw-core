@@ -15,6 +15,12 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
    address of its choosing, so an endpoint or a secret reference in the config is
    refused. A host file endpoint for a service the machine does not declare is left
    out with a warning; a ``--host-set`` one is refused.
+   **Camera agents** are a host service of their own: the config names agents only
+   (the keys of ``agents`` in the file a camera group references), and the host
+   file's ``services.camera_agents`` gives each one's ``url`` and the ``token``
+   sent to all of them (``{secret: <name>}``). A named agent without an address
+   refuses the run; :meth:`BoundRun.with_camera_agents` adds both to the groups
+   handed to the camera backends. The machine does not declare this service.
 4. **Claims.** Every camera group's settings, every service and every hook block of
    the run must have an installed claimant and validate against it. Resolve only
    warns about an unclaimed section, since a server may resolve for a host with
@@ -35,10 +41,12 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
    uses, so a bound run executes as v2 would.
 
 **Run-only host values (``--host-set KEY=VALUE``)** are merged over the host file for
-one run: ``paths.<name>`` and ``services.<service>.<key>``, strings only. A secret
+one run: ``paths.<name>``, ``services.<service>.<key>`` and
+``services.camera_agents.<agent>.url``, strings only. A secret
 is never taken from the command line (it would land in shell history and process
 lists): a key such as ``token`` is refused. ``bound.json`` names each key so set,
-with origin ``cli:--host-set``.
+with origin ``cli:--host-set``, and in ``endpoints`` every host key that supplied an
+endpoint with its origin.
 
 The result is a :class:`BoundRun`; :meth:`BoundRun.to_record` is ``bound.json``.
 """
@@ -61,6 +69,10 @@ BY_PATH: Final = "/dev/serial/by-path/"
 SERIAL_TYPES: Final = frozenset({"bpod", "pulsepal", "stage_tower", "scale"})
 VALVE_SAMPLE_UL: Final = (1.0, 2.0, 5.0)
 HOST_SET_ORIGIN: Final = "cli:--host-set"
+HOST_FILE_ORIGIN: Final = "host file"
+CAMERA_AGENTS: Final = "camera_agents"
+"""Host service of the camera agents: ``<agent>: {url}`` and ``token``."""
+CAMERA_AGENTS_TOKEN: Final = "token"
 #: a ``--host-set`` key part that names a secret: refused on the command line
 _SECRET_WORDS: Final = re.compile(
     r"token|secret|password|passwd|credential|api_?key", re.IGNORECASE
@@ -68,6 +80,7 @@ _SECRET_WORDS: Final = re.compile(
 _HOST_SET_KEY: Final = re.compile(
     r"(?P<section>paths)\.(?P<name>[A-Za-z0-9_-]+)"
     r"|(?P<svc_section>services)\.(?P<service>[A-Za-z0-9_-]+)\.(?P<key>[A-Za-z0-9_-]+)"
+    r"|services\.camera_agents\.(?P<agent>[A-Za-z0-9_-]+)\.url"
 )
 _INTERPOLATION: Final = re.compile(r"\$\$|\$\{([^}]*)\}")
 
@@ -79,7 +92,8 @@ class HostSetError(ValueError):
 def parse_host_set(items: Any) -> dict[str, str]:
     """``--host-set KEY=VALUE`` items as ``{key: value}``, in order given.
 
-    Keys are ``paths.<name>`` or ``services.<service>.<key>``; values are strings,
+    Keys are ``paths.<name>``, ``services.<service>.<key>`` or
+    ``services.camera_agents.<agent>.url``; values are strings,
     taken as given (an empty value is refused). A key that names a secret
     (``token``, ``password``, ``api_key`` ...) is refused: secrets are named in the
     host file and read from where it says, never given on the command line.
@@ -98,8 +112,16 @@ def parse_host_set(items: Any) -> dict[str, str]:
         match = _HOST_SET_KEY.fullmatch(key)
         if match is None:
             problems.append(
-                f"--host-set {key}: only paths.<name> and services.<service>.<key> "
-                "are host values"
+                f"--host-set {key}: only paths.<name>, services.<service>.<key> and "
+                "services.camera_agents.<agent>.url are host values"
+            )
+            continue
+        if match.group("service") == CAMERA_AGENTS and match.group("key") != (
+            CAMERA_AGENTS_TOKEN
+        ):
+            problems.append(
+                f"--host-set {key}: a camera agent's address is "
+                f"services.{CAMERA_AGENTS}.<agent>.url"
             )
             continue
         if any(_SECRET_WORDS.search(part) for part in key.split(".")[1:]):
@@ -136,6 +158,9 @@ def apply_host_set(host: Any, values: Mapping[str, str]) -> Any:
             paths[parts[1]] = value
             continue
         block = services.setdefault(parts[1], {})
+        if len(parts) == 4:  # services.camera_agents.<agent>.url
+            block[parts[2]] = {**dict(block.get(parts[2]) or {}), parts[3]: value}
+            continue
         if _is_secret_ref(block.get(parts[2])):
             raise HostSetError(
                 f"--host-set {key}: the host file names a secret there; secrets "
@@ -205,6 +230,11 @@ class BoundRun:
         simulated: bound for a simulated run (missing device links allowed).
         host_set: host keys this run set on the command line (``--host-set``), to
             their origin; values are in ``paths`` and ``services``.
+        camera_agents: camera device to group name to the agents the group names,
+            each with this host's ``{url}``.
+        endpoints: each host key that supplied an endpoint (``services.<s>.url``,
+            ``services.camera_agents.<agent>.url``) to its origin (``host file``
+            or ``cli:--host-set``).
     """
 
     run: Any
@@ -221,7 +251,36 @@ class BoundRun:
     warnings: tuple[str, ...]
     simulated: bool
     host_set: dict[str, str] = field(default_factory=dict)
+    camera_agents: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    endpoints: dict[str, str] = field(default_factory=dict)
     _filled: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def with_camera_agents(self, groups: list[Any]) -> list[Any]:
+        """Camera groups (v2 ``CameraGroup``) with what this host adds to the
+        settings of a group that names agents: ``agents`` (name to ``{url}``) and
+        ``token`` (the secret value), when the host file names one.
+
+        Groups are matched by name across the run's camera devices; the result is
+        for the camera backends only, never for a record.
+        """
+        by_group: dict[str, dict[str, Any]] = {}
+        for device in self.camera_agents.values():
+            for name, agents in device.items():
+                by_group.setdefault(name, agents)
+        token = (self._filled.get(CAMERA_AGENTS) or {}).get(CAMERA_AGENTS_TOKEN)
+        out = []
+        for group in groups:
+            named = by_group.get(group.name)
+            if named is None:
+                out.append(group)
+                continue
+            extra: dict[str, Any] = {"agents": {k: dict(v) for k, v in named.items()}}
+            if token is not None:
+                extra["token"] = token
+            out.append(
+                group.model_copy(update={"settings": {**group.settings, **extra}})
+            )
+        return out
 
     def secret_filled(self, section: str) -> Any:
         """``devices``, ``services`` or ``settings`` with secret values in place.
@@ -277,10 +336,19 @@ class BoundRun:
             device_nodes={names[role]: port for role, port in self.ports.items()},
             paths=dict(self.paths),
             services={
-                name: str(block.get("url") or "")
-                for name, block in self.services.items()
-                if isinstance(block, Mapping)
+                **{
+                    name: str(block.get("url") or "")
+                    for name, block in self.services.items()
+                    if isinstance(block, Mapping)
+                },
+                **{
+                    f"{CAMERA_AGENTS}.{agent}": str(entry["url"])
+                    for groups in self.camera_agents.values()
+                    for agents in groups.values()
+                    for agent, entry in agents.items()
+                },
             },
+            endpoints=dict(self.endpoints),
             secrets=dict(self.secrets),
             valves={str(n): v.record() for n, v in sorted(self.valves.items())},
         )
@@ -352,12 +420,18 @@ def bind(
     mismatches = _version_mismatches(thaw(run.packages))
     devices_raw = thaw(run.devices)
     settings_raw = thaw(run.settings)
+    host_services = dict(host.services)
+    agents_block = dict(host_services.pop(CAMERA_AGENTS, None) or {})
     services, from_host = _merge_services(
         thaw(run.machine.services),
-        host.services,
+        host_services,
         problems,
         warnings,
-        run_only={k for k in set_values if k.startswith("services.")},
+        run_only={
+            k
+            for k in set_values
+            if k.startswith("services.") and not k.startswith(_AGENT_KEY_PREFIX)
+        },
     )
     machine_doc = {"devices": devices_raw, "services": services}
     local = run_claims_sha256(used_claims(claims, machine_doc, settings_raw))
@@ -407,6 +481,20 @@ def bind(
         for name, block in services.items()
     }
     settings = _expand(settings_raw, paths, "settings", problems)
+    camera_agents = _camera_agents(devices, agents_block, paths, set_values, problems)
+    endpoints = {
+        f"services.{name}.{key}": _origin(f"services.{name}.{key}", set_values)
+        for name, key in sorted(from_host)
+        if _is_endpoint(key)
+    } | {
+        key: _origin(key, set_values)
+        for key in sorted(
+            f"{_AGENT_KEY_PREFIX}{agent}.url"
+            for groups in camera_agents.values()
+            for agents in groups.values()
+            for agent in agents
+        )
+    }
 
     # 6. ports
     ports = _ports(
@@ -414,9 +502,16 @@ def bind(
     )
 
     # 7. secrets
-    secrets, filled = _secrets(
-        {"devices": devices, "services": services, "settings": settings}, problems
-    )
+    sections: dict[str, Any] = {
+        "devices": devices,
+        "services": services,
+        "settings": settings,
+    }
+    if camera_agents and agents_block.get(CAMERA_AGENTS_TOKEN) is not None:
+        sections[CAMERA_AGENTS] = {
+            CAMERA_AGENTS_TOKEN: agents_block[CAMERA_AGENTS_TOKEN]
+        }
+    secrets, filled = _secrets(sections, problems)
 
     # 8. derived
     boxes = thaw(run.boxes)
@@ -442,6 +537,8 @@ def bind(
         warnings=tuple(warnings),
         simulated=simulate,
         host_set={key: HOST_SET_ORIGIN for key in set_values},
+        camera_agents=camera_agents,
+        endpoints=endpoints,
         _filled=filled,
     )
 
@@ -520,6 +617,63 @@ def _merge_services(
             out[name][key] = value
             from_host.add((name, key))
     return out, from_host
+
+
+_AGENT_KEY_PREFIX: Final = f"services.{CAMERA_AGENTS}."
+
+
+def _origin(key: str, set_values: Mapping[str, str]) -> str:
+    return HOST_SET_ORIGIN if key in set_values else HOST_FILE_ORIGIN
+
+
+def _camera_agents(
+    devices: Mapping[str, Any],
+    block: Mapping[str, Any],
+    paths: Mapping[str, str],
+    set_values: Mapping[str, str],
+    problems: list[str],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Per camera device and group, the agents the group names (the keys of
+    ``agents`` in its inlined config file) with this host's address.
+
+    ``block`` is the host file's ``services.camera_agents`` (``--host-set``
+    applied). A named agent without an address, or a ``--host-set`` address for an
+    agent no group names, is a problem.
+    """
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for d_name, device in sorted(devices.items()):
+        if not isinstance(device, Mapping) or device.get("type") != "cameras":
+            continue
+        for group in device.get("groups") or []:
+            config = (group.get("settings") or {}).get("config")
+            content = config.get("content") if isinstance(config, Mapping) else None
+            named = content.get("agents") if isinstance(content, Mapping) else None
+            if not isinstance(named, Mapping):
+                continue
+            agents: dict[str, Any] = {}
+            for agent in named:
+                entry = block.get(agent) if agent != CAMERA_AGENTS_TOKEN else None
+                url = entry.get("url") if isinstance(entry, Mapping) else None
+                if not url:
+                    problems.append(
+                        f"camera agent {agent!r} (devices.{d_name}, group "
+                        f"{group.get('name')}) has no address on this host; add "
+                        f"{_AGENT_KEY_PREFIX}{agent}.url to the host file"
+                    )
+                    continue
+                where = f"{_AGENT_KEY_PREFIX}{agent}.url"
+                agents[str(agent)] = {
+                    "url": _expand(url, paths, where, problems, host=True)
+                }
+            out.setdefault(d_name, {})[str(group.get("name"))] = agents
+    used = {a for groups in out.values() for agents in groups.values() for a in agents}
+    for key in sorted(set_values):
+        if key.startswith(_AGENT_KEY_PREFIX) and key.split(".")[2] not in used:
+            problems.append(
+                f"--host-set {key}: no camera group of the run names agent "
+                f"{key.split('.')[2]!r} (named: {sorted(used) or 'none'})"
+            )
+    return out
 
 
 def _is_endpoint(key: str) -> bool:
@@ -771,6 +925,8 @@ def _host_name() -> str:
 
 
 __all__ = [
+    "CAMERA_AGENTS",
+    "HOST_FILE_ORIGIN",
     "HOST_SET_ORIGIN",
     "BindError",
     "BoundRun",
