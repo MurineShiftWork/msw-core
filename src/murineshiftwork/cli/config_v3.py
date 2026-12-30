@@ -127,19 +127,6 @@ def _check_files(root: Any, files: Sequence[str], out: Validation) -> None:
             out.add(exc)
 
 
-def _check_kw(bridge: Any) -> dict[str, Any]:
-    """The resolve arguments of a setup's check run: the tasks and procedures the
-    installed packages bring are known, as in a run."""
-    kw: dict[str, Any] = {
-        "claims": bridge.claims,
-        "known_tasks": bridge.session_tasks,
-        "known_procedures": bridge.procedures,
-    }
-    if bridge.load_reference is not None:
-        kw["load_reference"] = bridge.load_reference
-    return kw
-
-
 def _combinations(
     config: Any, task: str, setups: Sequence[str], subjects: Sequence[str]
 ) -> Iterator[tuple[str, str]]:
@@ -169,7 +156,12 @@ def validate(
     from murineshiftwork.config.layered_resolve import resolve_layered
 
     from murineshiftwork.logic.config_source import config_source
-    from murineshiftwork.logic.run_v3 import RunV3Error, V3Config, _refuse_unmapped
+    from murineshiftwork.logic.run_v3 import (
+        RunV3Error,
+        V3Config,
+        _refuse_unmapped,
+        check_run_kw,
+    )
 
     if (subject or mode) and not task:
         raise ConfigCommandError("--subject and --mode check a run: give -t TASK too")
@@ -199,7 +191,7 @@ def validate(
     if out.problems:
         return out
     setups = [setup] if setup else sorted(document.setups)
-    kw = _check_kw(bridge)
+    kw = check_run_kw(bridge)
     for name in setups:
         try:
             resolve_layered(bridge.loaded, RunRequest.check_run(name), **kw)
@@ -304,6 +296,7 @@ def _resolution(
 
     from murineshiftwork.logic.run_v3 import (
         RunV3Error,
+        check_run_kw,
         check_set_types,
         task_settings_request,
     )
@@ -315,7 +308,7 @@ def _resolution(
         if task_settings or mode:
             raise ConfigCommandError("-ts and --mode need -t TASK")
         return resolve_layered(
-            bridge.loaded, RunRequest.check_run(setup), **_check_kw(bridge)
+            bridge.loaded, RunRequest.check_run(setup), **check_run_kw(bridge)
         )
     combo = {"setup": setup, "subject": subject, "task": task, "mode": mode or None}
     why = bridge.skip_reason(combo)

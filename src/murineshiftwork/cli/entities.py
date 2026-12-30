@@ -88,6 +88,8 @@ def _write_new(
     from murineshiftwork.config.layered_resolve import resolve_layered
     from murineshiftwork.config.resolve import file_reference_loader
 
+    from murineshiftwork.logic.run_v3 import check_run_kw
+
     root: Path = config.root
     path = root / rel
     if path.exists():
@@ -100,12 +102,9 @@ def _write_new(
         path.write_text(text, encoding="utf-8")
         loaded = load_layered(root)
         if setup:
-            resolve_layered(
-                loaded,
-                RunRequest.check_run(setup),
-                claims=config.bridge.claims,
-                load_reference=file_reference_loader(root),
-            )
+            kw = check_run_kw(config.bridge)
+            kw["load_reference"] = file_reference_loader(root)
+            resolve_layered(loaded, RunRequest.check_run(setup), **kw)
     except ConfigError as exc:
         path.unlink(missing_ok=True)
         raise EntityCommandError(f"not written: {exc}".replace("\n", " ")) from exc
