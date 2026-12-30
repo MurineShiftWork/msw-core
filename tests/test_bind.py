@@ -397,7 +397,7 @@ def test_host_set_merges_over_the_host_file_for_one_run(run: Any) -> None:
         ("services.lab.token=abc", "secrets are never given on the command line"),
         ("services.lab.api_key=abc", "secrets are never given on the command line"),
         ("paths.sounds", "expected KEY=VALUE"),
-        ("settings.x=1", "only paths.<name> and services.<service>.<key>"),
+        ("settings.x=1", "only paths.<name>, services.<service>.<key> and"),
         ("paths.sounds=", "empty value"),
         ("services.oe.url=x", "the machine declares no service 'oe'"),
     ],
@@ -433,3 +433,143 @@ def test_a_port_rewarding_another_substance_than_its_valve_calibration_is_refuse
         "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
         "recalibrate the valve with that substance"
     ]
+
+
+# ------------------------------------------------------------------ camera agents
+
+
+class _Rce(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: Any = None
+
+
+CAMERA_CLAIMS = claim_set(
+    ClaimSet.build(
+        [
+            SectionClaim("services.lab", _Service, owner="", version=""),
+            SectionClaim(
+                "devices.*[type=cameras].groups.*[backend=rce].settings",
+                _Rce,
+                file_fields=("config",),
+                owner="",
+                version="",
+            ),
+        ]
+    )
+)
+URL_A = "http://agent-a.example.invalid:8876/api/v1"
+URL_B = "http://agent-b.example.invalid:8876/api/v1"
+
+
+@pytest.fixture
+def camera_run(tmp_path: Path) -> Any:
+    group = {"name": "rce", "backend": "rce", "settings": {"config": "cams.yaml"}}
+    machine = _machine()
+    machine["devices"]["cams"] = {"type": "cameras", "groups": [group]}
+    root = _tree(tmp_path / "tree", machine)
+    setup = yaml.safe_load((root / "setups/s.yaml").read_text(encoding="utf-8"))
+    setup["setups"]["s"]["uses"]["cameras"] = "cams"
+    (root / "setups/s.yaml").write_text(yaml.safe_dump(setup), encoding="utf-8")
+    agents = {
+        name: {"camera_config": {"description": name}}
+        for name in ("agent-a", "agent-b")
+    }
+    (root / "cams.yaml").write_text(
+        yaml.safe_dump({"agents": agents}), encoding="utf-8"
+    )
+    from murineshiftwork.config.resolve import file_reference_loader
+
+    document = load_config(root, claims=CAMERA_CLAIMS).document
+    return resolve(
+        document,
+        RunRequest.session("s", "s001_m0001", "t"),
+        package_defaults={},
+        known_tasks=["t"],
+        claims=CAMERA_CLAIMS,
+        load_reference=file_reference_loader(root),
+    ).run
+
+
+def _agents(**more: Any) -> dict:
+    return {"agent-a": {"url": URL_A}, "agent-b": {"url": URL_B}, **more}
+
+
+def test_camera_agent_addresses_come_from_the_host_file(
+    camera_run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from murineshiftwork.logic.config.models import CameraGroup
+
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(tmp_path / "none.yaml"))
+    (tmp_path / "none.yaml").write_text("schema_version: 3\nmachine: rig\n")
+    monkeypatch.setenv("MSW_SECRET_CAMERA_AGENT_TOKEN", "tok-1")
+    token = {"secret": "camera_agent_token"}
+    host = _host(services={"camera_agents": _agents(token=token)})
+    bound = bind(camera_run, host, simulate=True, claims=CAMERA_CLAIMS)
+    assert bound.camera_agents == {
+        "cams": {"rce": {"agent-a": {"url": URL_A}, "agent-b": {"url": URL_B}}}
+    }
+    record = bound.to_record(NOW)
+    assert record.services["camera_agents.agent-a"] == URL_A
+    assert record.endpoints == {
+        "services.camera_agents.agent-a.url": "host file",
+        "services.camera_agents.agent-b.url": "host file",
+    }
+    assert record.secrets == {"camera_agent_token": "env"}
+    assert "tok-1" not in record.to_json()
+    assert URL_A not in camera_run.to_json()  # the resolved run names agents only
+    (group,) = bound.with_camera_agents(
+        [CameraGroup(name="rce", backend="rce", settings={"config": "cams.yaml"})]
+    )
+    assert group.settings["agents"] == {
+        "agent-a": {"url": URL_A},
+        "agent-b": {"url": URL_B},
+    }
+    assert group.settings["token"].reveal() == "tok-1"
+    assert "agents" not in bound.devices["cams"]["groups"][0]["settings"]
+
+
+def test_a_named_camera_agent_missing_from_the_host_file_is_refused(
+    camera_run: Any,
+) -> None:
+    host = _host(services={"camera_agents": {"agent-a": {"url": URL_A}}})
+    with pytest.raises(BindError) as exc:
+        bind(camera_run, host, simulate=True, claims=CAMERA_CLAIMS)
+    assert exc.value.problems == [
+        "camera agent 'agent-b' (devices.cams, group rce) has no address on this "
+        "host; add services.camera_agents.agent-b.url to the host file"
+    ]
+
+
+def test_host_set_gives_a_camera_agent_address_for_one_run(camera_run: Any) -> None:
+    host = _host(services={"camera_agents": {"agent-a": {"url": URL_A}}})
+    bound = bind(
+        camera_run,
+        host,
+        simulate=True,
+        claims=CAMERA_CLAIMS,
+        host_set=[f"services.camera_agents.agent-b.url={URL_B}"],
+    )
+    assert bound.camera_agents["cams"]["rce"]["agent-b"] == {"url": URL_B}
+    assert bound.to_record(NOW).endpoints == {
+        "services.camera_agents.agent-a.url": "host file",
+        "services.camera_agents.agent-b.url": "cli:--host-set",
+    }
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        (
+            "services.camera_agents.agent-z.url=http://z",
+            "no camera group of the run names agent 'agent-z'",
+        ),
+        ("services.camera_agents.agent-a=http://z", "a camera agent's address is"),
+        ("services.camera_agents.token=x", "secrets are never given on the command"),
+    ],
+)
+def test_host_set_refuses_camera_agent_keys(
+    camera_run: Any, item: str, message: str
+) -> None:
+    host = _host(services={"camera_agents": _agents()})
+    with pytest.raises(BindError, match=re.escape(message)):
+        bind(camera_run, host, simulate=True, claims=CAMERA_CLAIMS, host_set=[item])

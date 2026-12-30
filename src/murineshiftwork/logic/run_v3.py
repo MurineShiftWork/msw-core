@@ -443,7 +443,7 @@ class V3Config:
             package={},
             procedure=None,
         )
-        return v2_camera_groups(view), bound
+        return bound.with_camera_agents(v2_camera_groups(view)), bound
 
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""
@@ -741,7 +741,7 @@ def _v2_setup(name: str, bound: Any, view: Any, hooks: Mapping[str, Any]) -> Any
     return SetupConfig(
         name=name,
         devices=devices,
-        cameras=v2_camera_groups(view),
+        cameras=bound.with_camera_agents(v2_camera_groups(view)),
         camera_failure=failure or "raise",
         calibrations={
             "bpod_valve": calibrations,
