@@ -109,6 +109,9 @@ class PreparedRun:
     """The file or entry the subject's state came from."""
     document: Any = None
     """The loaded config document, whose state a ``return`` run applies to."""
+    prechecks: Any = None
+    """The run's prechecks (:class:`~murineshiftwork.logic.prechecks.PrecheckReport`),
+    recorded in ``run.json``."""
 
 
 def data_dir(bound: Any, out_path: str = "") -> tuple[str, str]:
@@ -989,6 +992,7 @@ def write_records(prepared: PreparedRun, session_dir: str, basename: str) -> dic
             overrides=list(prepared.overrides),
             state_write=prepared.state_write,
             state_write_from=prepared.state_write_from or None,
+            prechecks=prepared.prechecks.record() if prepared.prechecks else None,
         )
     )
     record = prepared.bound.to_record(bound_at=datetime.now(UTC))

@@ -1022,10 +1022,55 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     patched["valve_s_for_ul"] = valve_s_for_ul
     _resolve_camera_failure(args_dict, prepared.setup)
     _resolve_record_cameras(args_dict, patched)
+    # every device and service the run needs, before a host session is attached
+    prepared.prechecks = run_prechecks_v3(args_dict, prepared, patched)
     _resolve_host_session(args_dict, schema3=True)
     args_dict["v3_prepared"] = prepared
     run_context = RunContext.from_args_dict(args_dict)
     args_dict["run_context"] = run_context
     args_dict["execution_config"] = run_context.to_execution_config()
-    preflight_hardware_check(args_dict)
     return args_dict
+
+
+def run_prechecks_v3(args_dict: dict, prepared, patched: dict):
+    """Check, in parallel, every device and service this run needs
+    (``logic/prechecks.py``), print the table and refuse on a required failure.
+
+    Replaces the serial run-start preflight: each port the run opens is opened
+    and closed once here, then by the run's own connect. ``--debug`` runs on
+    despite a failure, with a warning.
+
+    Raises:
+        PrecheckError: a required check failed (one line).
+    """
+    from murineshiftwork.logic import prechecks as pc
+
+    host_type, _ = _parse_host_flag(args_dict.get("host_flag") or "")
+    simulate = bool(args_dict.get("simulate"))
+    # a simulated run never attaches: its --host is listed as simulated
+    attach = host_type in ("openephys", "open_ephys", "open-ephys") and (
+        simulate or not args_dict.get("force_standalone")
+    )
+    groups = list(args_dict.get("camera_groups") or [])
+    if simulate:
+        groups = list(prepared.setup.cameras)  # listed as simulated, not contacted
+    plan = pc.PrecheckPlan(
+        bound=prepared.bound,
+        opened=frozenset(patched.get("required_devices") or ["bpod"]),
+        camera_groups=groups,
+        camera_policy=args_dict.get("camera_failure") or "raise",
+        sound_device=pc.sound_device(patched),
+        attach=attach,
+        data_dir=args_dict.get("out_path") or "",
+        simulate=simulate,
+    )
+    report = pc.run_prechecks(plan)
+    pc.print_table(report)
+    pc.log_results(report)
+    logging.info("%s", pc.summary(report))
+    if report.failed:
+        if args_dict.get("debug"):
+            logging.warning("--debug: running despite %s", report.refusal())
+        else:
+            raise pc.PrecheckError(report.refusal())
+    return report

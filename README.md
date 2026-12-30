@@ -61,6 +61,23 @@ takes the lock. A simulated run takes the lock too and refuses a live one, but
 leaves a dead session's lock in place (it resolves no cameras to reset) and runs
 without one.
 
+**Prechecks.** Once the run is bound and before any session file is written or a
+host acquisition attached, every device and service the run needs is checked in
+parallel, each within its own timeout, and printed as one table (device, check,
+result, time, detail): each serial device the run opens is opened and closed once
+(the others of the setup only looked for), the sound device a task turns on is looked
+up by name, each camera group the run starts is configured by its backend and each
+camera agent it names is asked for its status, Open Ephys answers `/api/status`,
+other services with an address (labwatch) accept a connection, the data dir is
+written to and has space (below 1 GB fails, below 20 GB warns), and each secret the
+run uses is found. A required check that fails refuses the run in one line
+(`--debug` runs anyway, with a warning); an optional one warns: a service such as
+labwatch, Open Ephys when the run does not attach, a camera under `camera_failure:
+continue`. `run.json` records the table as `prechecks`, outside the payload hash.
+Under `--simulate` the devices, the sound device, the cameras and a host attach pass
+as `simulated` without being opened. `msw hardware check` runs the same checks
+without a run.
+
 **`--simulate`** opens no hardware, the sound device included (cues are not
 played): every device the task requires
 (`required_devices`) is a stand-in, also one the setup lacks; no camera group
@@ -266,11 +283,29 @@ into the v2 files or the map before the next update.
 
 ## Rig sign-off commands
 
-Two commands for checking a rig PC (Windows or Linux) without starting a run. Each
+Commands for checking a rig PC (Windows or Linux) without starting a run. Each
 prints a table, or JSON with `--json`, and has the exit codes listed below it.
 `msw doctor` reads v2 setup and subject files only: on a schema 3 tree it says
 `not available for schema 3 yet`. The config itself is checked with
 `msw config validate` (above).
+
+### `msw hardware check`
+
+```sh
+msw hardware check (<setup> | --setup <setup>) [--task <task> [-s <subject>]]
+        [-cd DIR] [-f FILE ...] [--host-set KEY=VALUE ...] [-o DIR] [--json]
+```
+
+The prechecks of `msw run` (see "Running a session"), for a setup, without starting a
+run; the config is read as `msw run` reads it. Without `--task` every device and
+service of the setup is checked (every serial device opened and closed, every camera
+group and agent); with it, what a run of that task needs (its required devices, its
+sound device, the cameras it starts). A device link this host lacks, or anything else
+that stops the setup from binding here, is a failed row instead of a refusal. `--json`
+prints the `prechecks` block `run.json` would record.
+
+Exit codes: `0` no required check failed, `1` a required check failed or the setup
+cannot be bound on this host, `2` a config error.
 
 ### `msw cameras reset`
 
