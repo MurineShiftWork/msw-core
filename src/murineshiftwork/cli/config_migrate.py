@@ -2,7 +2,8 @@
 
 ``migrate`` reads a v2 config tree with a migration map and a key alias table (both
 kept by the config repo, never by this package) and prints the plan; ``--write``
-writes the schema 3 tree into an empty directory. ``equivalence`` resolves a written
+writes the schema 3 tree into an empty directory, ``--update`` regenerates an
+existing one and carries its ``state/`` over (``logic/migrate/carry.py``). ``equivalence`` resolves a written
 tree for every record of a v2 resolved-settings baseline and compares the two.
 
 Both need the schema 3 config package (``murineshiftwork.config``) from msw-io.
@@ -65,6 +66,7 @@ def run_config_migrate(
     map_file: str = "",
     aliases_file: str = "",
     write: str = "",
+    update: str = "",
     extra_subjects: list[str] | None = None,
     allow_dirty: bool = False,
     show_notes: bool = False,
@@ -72,8 +74,17 @@ def run_config_migrate(
 ) -> None:
     """Handler for ``msw config migrate``."""
     _need_schema3()
-    from murineshiftwork.logic.migrate import tree
+    from zoneinfo import ZoneInfo
 
+    from murineshiftwork.logic.config.io import is_schema3_tree
+    from murineshiftwork.logic.migrate import carry, tree
+
+    if write and update:
+        print("Error: --write and --update exclude each other", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if update and not is_schema3_tree(update):
+        print(f"Error: {update} is not a schema 3 tree (--update)", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
     _refuse_rules_inside(v2_dir, map_file, aliases_file)
     map_data = _read(map_file, "migration map")
     aliases = _read(aliases_file, "alias table")
@@ -88,6 +99,12 @@ def run_config_migrate(
     except (tree.MigrationError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
+    carried: list[str] = []
+    if update and plan.ok:
+        tz = map_data.get("calibration_timezone")
+        carried = carry.carry_state(
+            plan, carry.read_tree_state(Path(update)), ZoneInfo(tz) if tz else None
+        )
     texts = tree.render(plan)
     problems = tree.validate(texts) if plan.ok else []
 
@@ -104,21 +121,38 @@ def run_config_migrate(
     if show_notes:
         for line in plan.notes:
             print(f"  - {line}")
+    for line in carried:
+        print(f"  {line}" if line.startswith(("subject ", "calibration ")) else line)
     for line in plan.refusals:
         print(f"REFUSED: {line}")
     for line in problems:
         print(f"INVALID: {line}")
+    target = write or update
     if plan.refusals or problems:
-        print("nothing written" if write else "migration would be refused")
+        print("nothing written" if target else "migration would be refused")
         sys.exit(EXIT_FINDINGS)
-    if not write:
-        print("dry run: nothing written (--write <dir> to write)")
+    if not target:
+        print("dry run: nothing written (--write <dir> or --update <tree> to write)")
         return
+    rules = tree.rules_files(
+        plan, Path(map_file).read_bytes(), Path(aliases_file).read_bytes()
+    )
     try:
-        written = tree.write(plan, texts, Path(write))
+        if update:
+            done = carry.update(Path(update), plan, texts, rules)
+        else:
+            written = tree.write(plan, texts, Path(write), rules)
     except tree.MigrationError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
+    if update:
+        print(
+            f"updated {update}: {len(done.written)} written, {len(done.removed)} "
+            f"removed, {done.unchanged} unchanged"
+        )
+        for rel in done.removed:
+            print(f"  removed {rel}")
+        return
     print(f"wrote {len(written)} files to {write}")
 
 
