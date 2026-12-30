@@ -26,8 +26,9 @@ An entry of ``expected_differences`` names what it explains:
 
 - ``keys`` (the v2 keys) or ``refusal`` (the error class) with an optional
   ``message`` (a substring of the error);
-- ``kinds``, ``setups`` and ``tasks`` limit it to those kinds of difference, setups and
-  tasks (absent or ``all``: any; ``{except: [...]}``: all but those);
+- ``kinds``, ``setups``, ``tasks`` and ``modes`` limit it to those kinds of difference,
+  setups, tasks and modes (a procedure's presets; ``_no_mode`` for a record without
+  one) (absent or ``all``: any; ``{except: [...]}``: all but those);
 - ``rewrite`` pins the values: the rules turn the v2 value into schema 3 terms, and
   the entry explains a ``changed`` key only when the rewritten v2 value then equals
   the schema 3 value. Without ``rewrite`` an entry accepts any value of its keys, so
@@ -626,6 +627,8 @@ class Equivalence:
             if not _selected(entry.get("setups"), combo["setup"]):
                 continue
             if not _selected(entry.get("tasks"), combo["task"]):
+                continue
+            if not _selected(entry.get("modes"), combo.get("mode") or NO_MODE):
                 continue
             return str(entry.get("id"))
         return None

@@ -1111,6 +1111,16 @@ def test_values_pin_the_exact_difference(v2: Path, tmp_path: Path) -> None:
         eq.check_rewrite({"id": "x", "values": [{"v2": 1}]})
 
 
+def test_modes_limit_an_entry_to_those_modes(v2: Path, tmp_path: Path) -> None:
+    entry = {"id": "pin", "keys": ["n_trials"], "modes": ["fast", "_no_mode"]}
+    checker = _checker(v2, tmp_path, _map(expected_differences=[entry]))
+    diff = eq.Diff("n_trials", "changed", 50, 10)
+    combo = {"setup": "setup-a", "task": "task-a"}
+    assert checker.match({**combo, "mode": "fast"}, diff) == "pin"
+    assert checker.match({**combo, "mode": ""}, diff) == "pin"
+    assert checker.match({**combo, "mode": "slow"}, diff) is None
+
+
 def test_an_undeclared_flush_valve_is_a_bind_refusal(
     v2: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
