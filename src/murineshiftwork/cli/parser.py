@@ -972,11 +972,13 @@ def make_subparser_cameras(sub_parsers):
               msw cameras check <setup>              Preflight every camera group
                                                      (or --setup <setup>)
               msw cameras check <setup> -t <task>    Only the groups a run of the task starts
+              msw cameras check <setup> --dry-run    What would be checked; contacts nothing
               msw cameras reset --setup <setup>      End recordings left running on the cameras
 
             The check loads, configures and preflights the camera backends and never
             records; no Bpod or other device is needed. Every camera is reported
-            whatever the setup's camera_failure policy.
+            whatever the setup's camera_failure policy. Only the secrets the
+            cameras use (the camera agents' token) must be set on this host.
 
             Exit codes: 0 every camera ready, 1 a camera missing or failed,
             2 a config error (unknown backend, settings refused, missing RCE ensemble
@@ -1041,6 +1043,14 @@ def make_subparser_cameras(sub_parsers):
         default="",
         help="With --task: the subject whose run is checked (default "
         "_test_subject); its settings may choose cameras",
+    )
+    pc.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="Resolve the config and print the groups, units, camera agents and "
+        "their addresses that would be checked, and the secrets bound for them; "
+        "contact nothing",
     )
     _add_config_args(pc, state=False)
     pc.set_defaults(func=run_cameras_check)

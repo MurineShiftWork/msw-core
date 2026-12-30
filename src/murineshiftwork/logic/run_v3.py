@@ -51,7 +51,7 @@ takes them from its ``-f`` files (:mod:`~murineshiftwork.logic.config_source`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
@@ -322,6 +322,7 @@ class V3Config:
         state_to: str | None = None,
         state_basis: str | None = None,
         request_entry: bool = False,
+        secrets_for: Collection[str] | None = None,
     ) -> PreparedRun:
         """Resolve, bind and translate one run.
 
@@ -330,6 +331,8 @@ class V3Config:
         run. ``state_to`` is ``--state-to``, ``state_basis`` the state revision the
         requester based the run on, ``request_entry`` a run started by a request
         (an agent's), which always returns its state.
+        ``secrets_for`` limits the secrets bind fills (:func:`~murineshiftwork.logic.
+        bind.bind`): a check that uses part of the run, never the run itself.
 
         Raises:
             RunV3Error: the combination is not in the config, a hook is unknown,
@@ -378,7 +381,14 @@ class V3Config:
             cli=state_to,
             request=request_entry,
         )
-        bound = bind(run, host, simulate=simulate, now=now, host_set=host_set)
+        bound = bind(
+            run,
+            host,
+            simulate=simulate,
+            now=now,
+            host_set=host_set,
+            secrets_for=secrets_for,
+        )
         pkg = self.bridge.packages[task]
         host_paths = _host_paths(bound, self.root)
         view = RunView(
@@ -430,7 +440,9 @@ class V3Config:
         Resolves a check run of the setup (machine and setup levels only, so no
         task, subject or ``by_task`` choice of cameras) and binds it without ports:
         ``msw cameras reset`` needs each group's backend and units, not a session;
-        the bound run gives this host's paths (the data dir).
+        the bound run gives this host's paths (the data dir). Only the secrets the
+        cameras use are filled (the camera agents' token): a secret of another
+        service that is not set on this host does not refuse the check.
 
         Raises:
             RunV3Error: the setup is not in the config.
@@ -441,7 +453,7 @@ class V3Config:
         from murineshiftwork.config.frozen import thaw
         from murineshiftwork.config.layered_resolve import resolve_layered
 
-        from murineshiftwork.logic.bind import bind
+        from murineshiftwork.logic.bind import SECRETS_OF_CAMERAS, bind
         from murineshiftwork.logic.migrate.view import RunView, v2_camera_groups
 
         if setup not in self.bridge.document.setups:
@@ -450,7 +462,13 @@ class V3Config:
         if self.bridge.load_reference is not None:
             kw["load_reference"] = self.bridge.load_reference
         run = resolve_layered(self.bridge.loaded, RunRequest.check_run(setup), **kw).run
-        bound = bind(run, host, simulate=True, host_set=host_set)
+        bound = bind(
+            run,
+            host,
+            simulate=True,
+            host_set=host_set,
+            secrets_for=(SECRETS_OF_CAMERAS,),
+        )
         view = RunView(
             task="",
             settings=bound.settings,
