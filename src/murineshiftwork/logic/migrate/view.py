@@ -29,6 +29,10 @@ Bind rules (``bind: {rule: <name>, ...}`` in the alias table):
 ``box_valves``            the box's valve numbers, ascending
 ========================  ==========================================================
 
+A ``moved`` or ``renamed`` entry may name a ``bind`` rule too: it gives the value when
+no level sets the key (``VALVE_NUMBERS``: a preset's own valve list, in its order, or
+every valve the box declares).
+
 A rule returns :data:`ABSENT` when v2 had no such key for the run.
 """
 
@@ -149,10 +153,14 @@ def v2_value(alias: Alias, rest: str, view: RunView) -> Any:
         value = RULES[rule](alias.bind, view)
     elif alias.status in ("moved", "renamed"):
         value = read_v3(alias, view)
-        if value is ABSENT:
-            value = alias.raw.get("default", ABSENT)
-        else:
+        if value is not ABSENT:
             value = alias.to_v2(value)
+        elif alias.bind.get("rule") in RULES:
+            # no value set at any level: the bind rule gives it (a flush without
+            # a preset's valve list opens every valve of the box)
+            value = RULES[alias.bind["rule"]](alias.bind, view)
+        else:
+            value = alias.raw.get("default", ABSENT)
     else:
         return ABSENT
     if rest and value is not ABSENT:

@@ -255,11 +255,16 @@ class Converted:
     unaliased: list[str] = field(default_factory=list)
 
 
-def convert_block(table: AliasTable, task: str, block: Mapping | None) -> Converted:
+def convert_block(
+    table: AliasTable, task: str, block: Mapping | None, mode: bool = False
+) -> Converted:
     """Convert one v2 flat settings block of ``task`` through the alias table.
 
     A node is converted as a whole when the table names it and names nothing below
     it (or it is not a mapping); otherwise its children are converted one by one.
+    ``mode`` says the block is a mode (a procedure's preset): an entry with
+    ``levels: modes`` is carried from a mode only, and left to its bind rule at the
+    default level.
     """
     out = Converted()
 
@@ -267,7 +272,9 @@ def convert_block(table: AliasTable, task: str, block: Mapping | None) -> Conver
         if alias.status == "dropped":
             out.dropped[key] = alias
             return
-        if alias.status == "derived-at-bind":
+        if alias.status == "derived-at-bind" or (
+            alias.raw.get("levels") == "modes" and not mode
+        ):
             out.derived[key] = (alias, value)
             return
         assert alias.to is not None
@@ -895,7 +902,7 @@ class Migrator:
                 self.site_tasks[task] = entry
 
     def _convert_level(self, where: str, task: str, block: Any, label: str) -> dict:
-        conv = convert_block(self.table, task, block)
+        conv = convert_block(self.table, task, block, label.startswith("mode."))
         for key in conv.unaliased:
             self.refuse(f"{where}: {label}.{key}: no alias")
         for key in conv.dropped:
@@ -981,7 +988,7 @@ class Migrator:
     def _check_procedure(
         self, where: str, task: str, block: Any, expected: Mapping, label: str
     ) -> None:
-        conv = convert_block(self.table, task, block)
+        conv = convert_block(self.table, task, block, label.startswith("mode."))
         for key in conv.unaliased:
             self.refuse(f"{where}: {label}.{key}: no alias")
         for key, (_, value) in conv.derived.items():
