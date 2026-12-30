@@ -55,6 +55,50 @@ TASK_PY = textwrap.dedent(
 )
 
 
+HOST = "schema_version: 3\nmachine: bench\n"
+
+# a schema 3 tree of one machine, setup and subject; the alias table knows the task (it has no
+# settings of its own) and the one framework key its task.yaml sets
+TREE = {
+    "machines/bench.yaml": """\
+        schema_version: 3
+        machines:
+          bench:
+            os: linux
+            devices:
+              bpod: {type: bpod, port: COM3}
+        """,
+    "setups/rig.yaml": """\
+        schema_version: 3
+        setups:
+          rig:
+            machine: bench
+            uses: {bpod: bpod}
+        """,
+    "subjects/_test_subject.yaml": """\
+        schema_version: 3
+        subjects:
+          _test_subject: {}
+        """,
+    ".msw/aliases.yaml": f"""\
+        alias_version: 1
+        common:
+          record_video: {{status: renamed, to: settings.cameras.record.video}}
+        tasks:
+          {TASK}:
+            keys: {{}}
+        """,
+}
+
+
+def _tree(root: Path) -> Path:
+    for name, text in TREE.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return root
+
+
 @pytest.fixture(scope="module")
 def data_root(tmp_path_factory) -> Path:
     tmp = tmp_path_factory.mktemp("simulated_session")
@@ -66,10 +110,13 @@ def data_root(tmp_path_factory) -> Path:
     )
     (tmp / "home").mkdir()
     data = tmp / "data"
+    tree = _tree(tmp / "tree")
+    (tmp / "host.yaml").write_text(HOST, encoding="utf-8")
     env = {
         **os.environ,
         "HOME": str(tmp / "home"),
         "USERPROFILE": str(tmp / "home"),
+        "MSW_MACHINE_CONFIG": str(tmp / "host.yaml"),
         "PYTHONPATH": os.pathsep.join(
             [str(tmp / "pkg"), *filter(None, [os.environ.get("PYTHONPATH")])]
         ),
@@ -85,6 +132,10 @@ def data_root(tmp_path_factory) -> Path:
         TASK,
         "-s",
         "_test_subject",
+        "--setup",
+        "rig",
+        "-cd",
+        str(tree),
         "-o",
         str(data),
     ]

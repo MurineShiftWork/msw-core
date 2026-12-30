@@ -176,12 +176,14 @@ def check_cameras(
     as_json: bool = False,
     config: dict[str, Any] | None = None,
     subject: str = "",
+    session_of: Any = None,
 ) -> int:
     """Preflight the cameras a run would start and print one line per camera.
 
     ``config`` (``config_dir``, ``files``, ``host_set``, ``out_path``) names the
     schema 3 config (:func:`config_session`); with ``task``, the groups a run of it
-    for ``subject`` starts.
+    for ``subject`` starts. ``session_of`` (no arguments) gives the camera session
+    instead, for a caller that reads its config otherwise (``msw doctor``).
 
     Returns:
         ``EXIT_READY``, ``EXIT_NOT_READY`` or ``EXIT_CONFIG_ERROR``.
@@ -199,7 +201,11 @@ def check_cameras(
     out: dict[str, Any] = {"setup": setup, "task": task or None}
     session = None
     try:
-        session = config_session(setup, task, config or {}, subject)
+        session = (
+            session_of()
+            if session_of is not None
+            else config_session(setup, task, config or {}, subject)
+        )
         errors = [e for e in map(camera_group_file_error, session.groups) if e]
         if errors:
             raise _ConfigError("\n".join(errors))
