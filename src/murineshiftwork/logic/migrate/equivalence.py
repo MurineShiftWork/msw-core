@@ -289,11 +289,16 @@ class Equivalence:
         source: Any = None,
         reference_root: Path | None = None,
         host_dir: Path | None = None,
+        loaded: Any = None,
+        load_reference: Any = None,
     ):
         """``source`` (a ``RunSource``) is recorded in every run. ``reference_root``
         is where files referenced by devices are read from without a tree.
         ``host_dir`` holds the host files (``<machine>.yaml``, as migrate writes
-        them) whose ``paths`` the bind rules read."""
+        them) whose ``paths`` the bind rules read. ``loaded`` is a master document
+        already loaded (a source bundle's), with ``load_reference`` reading the
+        files its devices reference; the tree and ``extra_files`` are not read
+        then."""
         from murineshiftwork.config import load_yaml
         from murineshiftwork.config.layered import load_layered
         from murineshiftwork.config.resolve import file_reference_loader
@@ -301,11 +306,15 @@ class Equivalence:
         self.root = Path(v3_root) if v3_root is not None else None
         self.map = map_data
         self.table = AliasTable(aliases)
-        self.loaded = load_layered(
-            self.root,
-            list(extra_files),
-            source=source,
-            reference_root=reference_root,
+        self.loaded = (
+            loaded
+            if loaded is not None
+            else load_layered(
+                self.root,
+                list(extra_files),
+                source=source,
+                reference_root=reference_root,
+            )
         )
         excluded = map_data.get("excluded") or {}
         self.excluded_setups = set(excluded.get("setups") or [])
@@ -339,7 +348,11 @@ class Equivalence:
         self._reach_cache: dict[str, tuple[str, ...]] = {}
         self._unreached_paths: dict[str, set] = defaultdict(set)
         self.load_reference = (
-            cache(file_reference_loader(self.root)) if self.root is not None else None
+            load_reference
+            if load_reference is not None
+            else cache(file_reference_loader(self.root))
+            if self.root is not None
+            else None
         )
         from murineshiftwork.config.claims import claim_set
 

@@ -234,3 +234,86 @@ def test_retired_commands_point_to_migrate(argv, capsys) -> None:
     assert err.count("\n") == 0
     name = " ".join(argv[:2]) if argv[0] == "config" else "configs"
     assert err.startswith(f"msw {name}: ") and "msw config migrate" in err
+
+
+def _bundle(tree: Path, tmp_path: Path) -> Path:
+    out = tmp_path / "run.bundle.yaml"
+    run_cli(
+        ["config", "bundle", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a",
+         "-s", "s001_m0001", "-o", str(out)]
+    )  # fmt: skip
+    return out
+
+
+def test_a_bundle_resolves_as_the_tree_does(tree: Path, tmp_path: Path, capsys) -> None:
+    from murineshiftwork.logic.config_source import config_source
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    out = _bundle(tree, tmp_path)
+    assert capsys.readouterr().out.startswith(
+        f"wrote {out}: 4 fragment, the alias table"
+    )
+    combo = {
+        "setup": "setup-a",
+        "subject": "s001_m0001",
+        "task": "task-a",
+        "mode": None,
+    }
+    from_tree = V3Config.from_source(config_source(str(tree))).bridge.resolution(combo)
+    source = config_source("", [str(out)])
+    assert (source.root, source.bundle) == (None, out)
+    from_bundle = V3Config.from_source(source).bridge.resolution(combo)
+    assert from_bundle.run.payload_sha256 == from_tree.run.payload_sha256
+    assert from_bundle.run.source.kind == "bundle"
+    assert from_bundle.provenance == from_tree.provenance
+
+
+def test_a_bundle_is_the_whole_config(tree: Path, tmp_path: Path) -> None:
+    from murineshiftwork.logic.config_source import ConfigSourceError, config_source
+
+    out = _bundle(tree, tmp_path)
+    with pytest.raises(ConfigSourceError, match="a bundle is the run's whole config"):
+        config_source(str(tree), [str(out)])
+
+
+def test_an_edited_bundle_is_refused(tree: Path, tmp_path: Path) -> None:
+    from murineshiftwork.config import ConfigError
+
+    from murineshiftwork.logic.config_source import config_source
+    from murineshiftwork.logic.run_v3 import RunV3Error, V3Config
+
+    out = _bundle(tree, tmp_path)
+    text = out.read_text(encoding="utf-8")
+    out.write_text(text.replace("reward: 3", "reward: 9"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="does not match its sha256"):
+        V3Config.from_source(config_source("", [str(out)]))
+    out.write_text(
+        text.replace("bundle_version: 1", "bundle_version: 2"), encoding="utf-8"
+    )
+    with pytest.raises(RunV3Error, match="bundle_version 2"):
+        V3Config.from_source(config_source("", [str(out)]))
+
+
+def test_a_bundle_keeps_windows_line_ends(tree: Path, tmp_path: Path) -> None:
+    from murineshiftwork.logic.config_source import config_source
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    for path in tree.rglob("*.yaml"):
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    out = _bundle(tree, tmp_path)
+    combo = {
+        "setup": "setup-a",
+        "subject": "s001_m0001",
+        "task": "task-a",
+        "mode": None,
+    }
+    from_tree = V3Config.from_source(config_source(str(tree)))
+    from_bundle = V3Config.from_source(config_source("", [str(out)]))
+    assert (
+        from_bundle.bridge.loaded.hashes.items()
+        <= from_tree.bridge.loaded.hashes.items()
+    )
+    assert (
+        from_bundle.bridge.resolution(combo).run.payload_sha256
+        == from_tree.bridge.resolution(combo).run.payload_sha256
+    )

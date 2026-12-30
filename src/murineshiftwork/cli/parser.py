@@ -19,6 +19,7 @@ from murineshiftwork.cli.config_migrate import (
     run_config_migrate,
 )
 from murineshiftwork.cli.config_v3 import (
+    run_config_bundle,
     run_config_show,
     run_config_validate,
     run_config_where,
@@ -938,6 +939,40 @@ def make_subparser_config(sub_parsers):
     _add_config_args(pw, state=False, host_set=False)
     pw.add_argument("--json", action="store_true", dest="as_json", help="Print as JSON")
     pw.set_defaults(func=run_config_where)
+
+    pb = sub.add_parser(
+        "bundle",
+        help="Write one run's config (files, alias table, map) into one file for "
+        "msw run -f",
+        formatter_class=ArgparseFormatter,
+        description=dedent(
+            """\
+            Resolves the run of --setup, -t, -s and --mode and writes every file it
+            reads (tree and -f files, state, the camera configs its devices
+            reference), the alias table and the map into FILE, each with its
+            sha256. msw run -f FILE runs from it alone: no tree, the host file's
+            paths.config is not read, and state updates are returned, not
+            written. Mode and -ts stay arguments of the run.
+            """
+        ),
+        epilog=_CREDIT_EPILOG,
+    )
+    _add_config_args(pb, state=False, host_set=False)
+    pb.add_argument("--setup", type=str, default="", help="Setup name")
+    pb.add_argument(
+        "-s", "--subject", type=str, default="_test_subject", help="Subject name"
+    )
+    pb.add_argument("-t", "--task", type=str, default="", help="Task or procedure")
+    pb.add_argument(
+        "--mode",
+        dest="task_mode",
+        type=str,
+        default="",
+        metavar="MODE",
+        help="The task's mode (a procedure's preset) the run will use",
+    )
+    pb.add_argument("-o", "--output", type=str, default="", help="The bundle file")
+    pb.set_defaults(func=run_config_bundle)
 
     for name in ("upgrade", "migrate-subjects"):
         _add_retired(sub, name)

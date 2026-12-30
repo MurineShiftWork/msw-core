@@ -302,6 +302,8 @@ class V3Config:
     @classmethod
     def from_source(cls, source: Any, task_dirs: Sequence[str | Path] = ()) -> V3Config:
         """The config of a :class:`~murineshiftwork.logic.config_source.ConfigSource`."""
+        if getattr(source, "bundle", None) is not None:
+            return cls.from_bundle(source.bundle, task_dirs)
         return cls(
             source.root,
             source.files,
@@ -309,6 +311,50 @@ class V3Config:
             aliases=source.aliases,
             map_file=source.map_file,
         )
+
+    @classmethod
+    def from_bundle(cls, path: Path, task_dirs: Sequence[str | Path] = ()) -> V3Config:
+        """The config of a source bundle (:mod:`~murineshiftwork.logic.bundle`): no
+        tree, its entries loaded as they are, its referenced files read from it.
+
+        Raises:
+            RunV3Error: the bundle cannot be read.
+            ConfigError: an entry does not match its sha256, or the document is
+                refused.
+        """
+        from murineshiftwork.config.layered import (
+            bundle_reference_loader,
+            load_bundle,
+        )
+
+        from murineshiftwork.logic.bundle import BundleError, read_bundle
+        from murineshiftwork.logic.migrate import equivalence as eq
+
+        try:
+            bundle = read_bundle(Path(path))
+        except (BundleError, OSError, yaml.YAMLError) as exc:
+            raise RunV3Error(str(exc)) from exc
+        loaded = load_bundle(bundle.entries, source=bundle.source)
+        self = cls.__new__(cls)
+        self.root = None
+        where = str(Path(path).resolve())
+        self.migrate = {
+            "aliases": f"{where}#aliases",
+            "map": f"{where}#map" if bundle.map_text else None,
+            "map_sha256": _sha256(bundle.map_text) if bundle.map_text else None,
+            "aliases_sha256": _sha256(bundle.aliases),
+        }
+        self.files = (_file_ref(Path(path)),)
+        self.bridge = eq.Equivalence(
+            None,
+            yaml.safe_load(bundle.map_text.decode("utf-8-sig")) or {},
+            yaml.safe_load(bundle.aliases.decode("utf-8-sig")) or {},
+            eq.find_task_dirs([Path(p) for p in task_dirs]),
+            loaded=loaded,
+            load_reference=bundle_reference_loader(loaded.references or {}),
+        )
+        self.state_dirty = None
+        return self
 
     def prepare(
         self,

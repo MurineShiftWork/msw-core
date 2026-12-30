@@ -236,6 +236,21 @@ takes it (`stop.max_trials`), or as a file writes it
 (`tasks.sequence.settings.reward.amount`, `machines.rig-a.devices.bpod.port`). A value a
 later `-f` file replaced says so. Exit `1` when nothing writes the key.
 
+```sh
+msw config bundle --setup <setup> -t <task> [-s <subject>] [--mode <mode>] -o FILE
+        [-cd DIR] [-f FILE ...]
+```
+
+`bundle` writes one run's config into one file that `msw run -f FILE` takes alone:
+every file the run reads (the tree and `-f` files its values or the values they
+replaced come from, the tasks and procedures its owners name, the subject's state
+files, the camera configs its devices reference) with its tree label, the alias
+table and the map, each with its sha256. A run from it reads no tree (the host file's
+`paths.config` is not used), refuses a text that does not match its hash, resolves to
+the same payload hash as the run from the tree (`source.kind: bundle`), and returns
+its state updates instead of writing them. It is refused with `-cd` or other `-f`
+files. The mode and `-ts` stay arguments of the run.
+
 `msw config upgrade`, `msw config migrate-subjects` and `msw configs` worked on the v2
 layout only and are retired: each prints one line pointing to `msw config migrate`.
 
