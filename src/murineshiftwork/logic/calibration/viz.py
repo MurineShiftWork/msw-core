@@ -4,6 +4,9 @@ A calibration is the JSON form of a schema 3 valve calibration (``points`` of
 ``{open_s, volume_ul}``, ``fit``, ``measured_at``, ``provenance``), as the config
 holds it in ``state/machines.<machine>.yaml``. The curve drawn is the one a run
 uses: the stored fit's coefficients, or a fit of the points when none is stored.
+
+Figures are built with ``matplotlib.figure.Figure``, not pyplot: they are only
+written to files, so no GUI backend (Tk) is ever started.
 """
 
 from __future__ import annotations
@@ -14,8 +17,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import matplotlib.pyplot as plt
+import matplotlib as mpl
 import numpy as np
+from matplotlib.figure import Figure
 
 from murineshiftwork.logic.calibration.stored_fit import COEFFICIENTS
 
@@ -42,10 +46,11 @@ def _curve(calibration: Mapping[str, Any], x: np.ndarray) -> np.ndarray | None:
 
 def plot_box_calibrations(
     machine: str, box: str, valves: Mapping[int, Mapping[str, Any]]
-) -> plt.Figure:
+) -> Figure:
     """One figure: each valve's points and curve, labelled with its date and source."""
-    fig, ax = plt.subplots(figsize=(5, 4))
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    fig = Figure(figsize=(5, 4))
+    ax = fig.subplots()
+    colors = mpl.rcParams["axes.prop_cycle"].by_key()["color"]
     for i, (number, cal) in enumerate(sorted(valves.items())):
         color = colors[i % len(colors)]
         x = np.array([float(p["open_s"]) for p in cal["points"]])
@@ -91,6 +96,5 @@ def save_calibration_pdfs(
         fig = plot_box_calibrations(machine, box, valves)
         path = out_dir / f"{machine}.{box}--{stamp}.pdf"
         fig.savefig(path, format="pdf", bbox_inches="tight")
-        plt.close(fig)
         saved.append(str(path))
     return saved
