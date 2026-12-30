@@ -23,7 +23,7 @@ if TYPE_CHECKING:
         flag_outlier_points,
     )
     from murineshiftwork.logic.calibration.viz import (
-        plot_setup_valve_calibrations,
+        plot_box_calibrations,
         save_calibration_pdfs,
     )
 
@@ -35,7 +35,7 @@ _LAZY = {
     "CalibrationDataSound": "data",
     "_exponential_function": "stats",
     "flag_outlier_points": "stats",
-    "plot_setup_valve_calibrations": "viz",
+    "plot_box_calibrations": "viz",
     "save_calibration_pdfs": "viz",
 }
 
@@ -55,6 +55,6 @@ __all__ = [
     "CalibrationDataSound",
     "_exponential_function",
     "flag_outlier_points",
-    "plot_setup_valve_calibrations",
+    "plot_box_calibrations",
     "save_calibration_pdfs",
 ]

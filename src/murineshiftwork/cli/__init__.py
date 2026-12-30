@@ -174,8 +174,6 @@ _V2_ONLY: dict[str, frozenset[str] | None] = {
     "init": None,
     "setup": None,
     "subject": None,
-    "calibration": None,
-    "action": None,
     "doctor": None,
     "config": frozenset({"show", "upgrade", "migrate-subjects", "validate"}),
     "configs": None,
@@ -190,6 +188,8 @@ _WITHOUT_CONFIG: dict[str, frozenset[str] | None] = {
 _SCHEMA3: dict[str, frozenset[str] | None] = {
     "run": None,
     "cameras": frozenset({"check", "reset"}),
+    "action": None,
+    "calibration": None,
 }
 
 
