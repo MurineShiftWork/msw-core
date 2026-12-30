@@ -292,9 +292,7 @@ into the v2 files or the map before the next update.
 
 Commands for checking a rig PC (Windows or Linux) without starting a run. Each
 prints a table, or JSON with `--json`, and has the exit codes listed below it.
-`msw doctor` reads v2 setup and subject files only: on a schema 3 tree it says
-`not available for schema 3 yet`. The config itself is checked with
-`msw config validate` (above).
+The config itself is checked with `msw config validate` (above).
 
 ### `msw hardware check`
 
@@ -337,20 +335,21 @@ config error or an msw-plugin-api too old to have `ResettableCameraBackend`.
 ### `msw doctor`
 
 ```sh
-msw doctor --setup <setup> [--skip-hardware] [--json]
+msw doctor [--setup <setup>] [--skip-hardware] [-cd DIR] [-f FILE ...]
+        [--host-set KEY=VALUE ...] [-o DIR] [--json]
 ```
 
 One report of `ok`/`warn`/`fail`/`skip` checks: Python and platform; msw-core and the
-distributions registering `msw.*` entry points, with versions (listed, not loaded);
-the machine config (`~/.murineshiftwork/msw_machine.yaml`) readable; config and data
-dirs; `config validate` of the setup (with `--check-ports` unless `--skip-hardware`).
-Without `--skip-hardware` it then runs the run's device preflight (the data dir is
-created and write-tested and every declared serial device is opened and closed, so a
-port held by another program fails), `cameras check`, and, when the setup's
-`open_ephys_url` or the machine config's `openephys_api_url` is set, one GET of the
-Open Ephys `/api/status` with a 3 s timeout (no attach). Open Ephys unreachable fails
-for a setup URL and warns for the machine-config fallback.
+distributions registering `msw.*` entry points, with versions; every `msw.*` entry
+point loads; the extras of each task package whose packages are missing (`qt`, `rce`,
+...: a task using one aborts at start); the host file readable and valid; the schema 3
+config, read as `msw run` reads it, loads and holds the host's machine (and the
+setup's, which must be this host's); every `{secret: <name>}` the host file and the
+machine reference is defined on this host, and a defined secret nothing references
+warns; msw-open-ephys installed when the machine declares an `openephys` service.
+With `--setup`, unless `--skip-hardware`, it then runs `msw hardware check` of the
+setup (one line per check) and `msw cameras check` of the setup.
 
-Use: the per-rig sign-off check; `--skip-hardware` when a session is running on the
-rig. Exit codes: `0` no check failed, `1` a check failed, `2` config dir or setup not
-found.
+Use: after an install or update, and per rig with `--setup` as the sign-off check;
+`--skip-hardware` when a session is running on the rig. Exit codes: `0` no check
+failed, `1` a check failed, `2` the config or the setup not found.

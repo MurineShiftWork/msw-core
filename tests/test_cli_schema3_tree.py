@@ -55,26 +55,6 @@ def _refused(argv: list[str], caplog: pytest.LogCaptureFixture) -> str:
     return errors[0].getMessage()
 
 
-V2_ONLY = [
-    ["doctor", "--setup", "setup-x", "--skip-hardware"],
-]
-
-
-def _name(argv: list[str]) -> str:
-    # the subcommand as the refusal names it (doctor has none)
-    return " ".join(w for w in argv[:2] if not w.startswith("-"))
-
-
-@pytest.mark.parametrize("argv", V2_ONLY, ids=lambda argv: " ".join(argv[:2]))
-def test_a_command_without_a_schema3_path_refuses_a_schema3_tree(
-    tree, caplog, argv
-) -> None:
-    before = _snapshot(tree)
-    message = _refused([*argv, "-cd", str(tree)], caplog)
-    assert message == f"msw {argv[0]} refused: msw {_name(argv)}: {NOT_YET}"
-    assert _snapshot(tree) == before
-
-
 @pytest.fixture
 def v2_tree(tmp_path: Path) -> Path:
     root = tmp_path / "v2"
@@ -89,7 +69,6 @@ def v2_tree(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     "argv",
     [
-        *V2_ONLY,
         ["run", "-t", "task-a", "-s", "s001_m0001", "--setup", "setup-x"],
         ["cameras", "check", "setup-x"],
         ["cameras", "reset", "--setup", "setup-x"],
@@ -102,6 +81,7 @@ def v2_tree(tmp_path: Path) -> Path:
         ["tasks", "modes", "sequence"],
         ["setup", "list"],
         ["subject", "new", "-s", "_test_new"],
+        ["doctor", "--setup", "setup-x", "--skip-hardware"],
         ["hardware", "check", "setup-x"],
     ],
     ids=lambda argv: " ".join(argv[:2]),

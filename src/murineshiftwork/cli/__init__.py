@@ -30,7 +30,7 @@ def run_cli(*args):
     if len(args) > 0 and str(args[0]).endswith(".py"):
         _, args = args[0], args[1:]
 
-    if len(args) <= 1 and list(args) != ["init"]:  # a bare init asks what it needs
+    if len(args) <= 1 and list(args[:1]) not in _RUN_ALONE:
         args = args + ["-h"]
 
     _refuse_removed_run_flags(args)
@@ -59,6 +59,10 @@ def run_cli(*args):
     logging.debug("EXITING CLI.")
     if exit_code:
         sys.exit(exit_code)
+
+
+#: commands that run with no argument (the others print their help)
+_RUN_ALONE = (["init"], ["doctor"])  # a bare init asks what it needs
 
 
 def _logging_set_up() -> bool:
@@ -178,9 +182,8 @@ def _failure_message(exc: BaseException) -> str:
 #: subcommand (None: all): refused on a v2 tree (run msw config migrate) and on a
 #: schema 3 tree (not available for schema 3 yet). The migrate tools (config
 #: migrate, equivalence, diff, edits) read both layouts and are not listed.
-_V2_ONLY: dict[str, frozenset[str] | None] = {
-    "doctor": None,
-}
+#: Every command has a schema 3 path now.
+_V2_ONLY: dict[str, frozenset[str] | None] = {}
 #: commands that take the schema 3 config (``-cd``, the host file, ``-f``)
 _SCHEMA3: dict[str, frozenset[str] | None] = {
     "run": None,
@@ -192,6 +195,7 @@ _SCHEMA3: dict[str, frozenset[str] | None] = {
     "setup": None,
     "subject": None,
     "init": None,
+    "doctor": None,
     "hardware": frozenset({"check"}),
 }
 
