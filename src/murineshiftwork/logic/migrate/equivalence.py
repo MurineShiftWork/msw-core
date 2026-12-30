@@ -456,6 +456,12 @@ class Equivalence:
             run = self.resolve_combo(combo)
         except ConfigError as exc:
             return "ok", [Diff(key=type(exc).__name__, kind="refused", v3=str(exc))]
+        # what bind refuses from the run alone (a valve the box does not declare)
+        from murineshiftwork.logic.bind import undeclared_valves
+
+        refused = undeclared_valves(run)
+        if refused:
+            return "ok", [Diff(key="BindError", kind="refused", v3="; ".join(refused))]
         pkg = self.packages[task]
         machine = self.document.setups[combo["setup"]].machine
         view = RunView(

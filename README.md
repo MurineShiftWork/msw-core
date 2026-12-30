@@ -41,6 +41,13 @@ table). A value of the wrong kind, or an unknown key, is refused in one line wit
 nearest schema 3 path. `--meta KEY=VALUE ...` and `--meta-experimenter` add metadata
 to the acquisition manifest.
 
+**Valves.** A procedure's valve list (a flush preset's `valves`, or `-ts
+VALVE_NUMBERS=...`) may name only valves the setup's box declares; any other is
+refused at bind in one line naming the valves, the box, the machine and where the
+list came from, e.g. `flush valves [2, 6, 7] are not on box box-1 of rig-a (preset
+seq_fill); the box declares [1, 3]`. Without a list a flush opens every declared
+valve.
+
 **State.** Subject state and valve calibrations a run writes go to the tree's
 `state/` files (`--state-to DIR` elsewhere); `run.json` records where they went
 (`state_write`) and what chose it (`state_write_from`).

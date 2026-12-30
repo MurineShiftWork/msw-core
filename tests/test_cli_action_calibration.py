@@ -202,7 +202,8 @@ def test_simulate_opens_nothing(tree: Path, capsys) -> None:
         (
             ["valve_id=6"],
             {},
-            "valve 6 is not a valve of box 'box-1' (it declares 1, 3)",
+            "valve_pulse valve [6] is not on box box-1 of rig (valve_id); "
+            "the box declares [1, 3]",
         ),
         ([], {}, "give the valve: valve_id=N (box 'box-1' has valves 1, 3)"),
         (

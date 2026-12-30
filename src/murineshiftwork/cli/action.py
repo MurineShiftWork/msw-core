@@ -146,8 +146,8 @@ def plan_action(
     valve = int(params["valve_id"])
     if valve not in declared:
         raise ActionError(
-            f"valve {valve} is not a valve of box {box!r} (it declares "
-            f"{_numbers(declared)}); nothing opened"
+            f"{action} valve [{valve}] is not on box {box} of "
+            f"{bound.run.machine.name} (valve_id); the box declares {declared}"
         )
     if "duration_s" in params and "volume_ul" in params:
         raise ActionError("give duration_s or volume_ul, not both")

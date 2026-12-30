@@ -1109,3 +1109,35 @@ def test_values_pin_the_exact_difference(v2: Path, tmp_path: Path) -> None:
     assert checker.match(combo, eq.Diff("n_trials", "added", None, 10)) is None
     with pytest.raises(ValueError, match="values"):
         eq.check_rewrite({"id": "x", "values": [{"v2": 1}]})
+
+
+def test_an_undeclared_flush_valve_is_a_bind_refusal(
+    v2: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    checker = _checker(v2, tmp_path, _map())
+    run = SimpleNamespace(
+        settings={"procedures": {"flush": {"valves": [2, 1]}}},
+        uses={"box": "box-1"},
+        boxes={"box-1": {"valves": {1: {}}}},
+        machine=SimpleNamespace(name="rig"),
+        provenance={
+            "/settings/procedures/flush/valves": SimpleNamespace(
+                level="preset", origin="procedures/flush.yaml"
+            )
+        },
+        procedure=SimpleNamespace(name="flush", preset="seq_fill"),
+    )
+    monkeypatch.setattr(checker, "skip_reason", lambda combo: None)
+    monkeypatch.setattr(checker, "resolve_combo", lambda combo: run)
+    status, diffs = checker.compare({"combination": COMBO})
+    assert status == "ok"
+    assert diffs == [
+        eq.Diff(
+            "BindError",
+            "refused",
+            v3="flush valves [2] are not on box box-1 of rig (preset seq_fill); "
+            "the box declares [1]",
+        )
+    ]
