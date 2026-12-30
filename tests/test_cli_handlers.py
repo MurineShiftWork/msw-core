@@ -178,4 +178,4 @@ def test_tasks_defaults_task_without_yaml_exits_1(fake_tasks, capsys):
     with pytest.raises(SystemExit) as info:
         run_tasks_defaults(task="demo_sequence")
     assert info.value.code == 1
-    assert "no task.yaml" in capsys.readouterr().err
+    assert "no task.v3.yaml or task.yaml" in capsys.readouterr().err

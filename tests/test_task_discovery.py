@@ -138,3 +138,15 @@ def test_tasks_init_configs_is_retired(capsys):
         run_cli(["tasks", "init-configs", "sequence", "--force"])
     assert info.value.code == 1
     assert capsys.readouterr().err.startswith("msw tasks init-configs: retired")
+
+
+def test_tasks_modes_reads_the_packages_task_v3_yaml(fake_tasks, no_host, capsys):
+    (fake_tasks["demo_sequence"] / "task.v3.yaml").write_text(
+        "schema_version: 3\ntasks:\n  demo_sequence:\n    modes:\n"
+        "      brisk: {tasks: {demo_sequence: {iti_s: 0.3}}}\n",
+        encoding="utf-8",
+    )
+    run_tasks_modes(task="demo_sequence")
+    lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert ["brisk", "[package]", "sets:", "tasks.demo_sequence.iti_s"] in lines
+    assert not any(line and line[0] == "fast" for line in lines)

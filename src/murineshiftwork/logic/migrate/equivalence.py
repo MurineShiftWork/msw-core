@@ -10,12 +10,12 @@ For each record, read one at a time:
 1. Skip it when its setup or subject is excluded by the map, or the subject is not in
    the migrated tree (retired subjects), and count why.
 2. Resolve the same combination of the migrated tree with the layered resolve
-   (``resolve_layered``). The task package's level 0 (its ``task.yaml``) is converted
-   through the alias table and passed as the package defaults; its modes are the
-   package modes, below the config's mode block, and its ``required_devices`` the
-   package ``requires``, below the task's. A task that becomes a procedure resolves
-   as a procedure run: the package level 0 is the procedure's defaults and the
-   package modes its presets, under the procedure file's presets.
+   (``resolve_layered``). The task package's level 0 (:func:`load_package`) is passed
+   as the package defaults; its modes are the package modes, below the config's mode
+   block, and its ``requires`` the package ``requires``, below the task's. A task
+   that becomes a procedure resolves as a procedure run: the package level 0 is the
+   procedure's defaults and the package modes its presets, under the procedure
+   file's presets.
 3. Rebuild the v2 value of every key of the record from the run (:mod:`.view`), and
    look for schema 3 values that no key of the record accounts for.
 4. A difference is *expected* when an entry of the map's ``expected_differences``
@@ -142,11 +142,19 @@ def iter_records(baseline: Path) -> Iterator[tuple[Path, dict]]:
                         yield path, json.load(f)
 
 
-def find_task_dirs(extra: list[Path] | None = None) -> dict[str, Path]:
-    """Return task name to the directory holding its package ``task.yaml``.
+LEVEL0_FILE = "task.v3.yaml"
+"""A task package's level 0 in the schema 3 shape, next to its code."""
+V2_PACKAGE_FILE = "task.yaml"
+"""The v2 form of a package's defaults; read only for a package without
+:data:`LEVEL0_FILE`."""
 
-    Looks in the given directories (each holding ``<task>/task.yaml``) and in every
-    installed ``murineshiftwork.tasks`` location, without importing task code.
+
+def find_task_dirs(extra: list[Path] | None = None) -> dict[str, Path]:
+    """Return task name to the directory holding its package level 0.
+
+    Looks in the given directories (each holding ``<task>/task.v3.yaml`` or
+    ``<task>/task.yaml``) and in every installed ``murineshiftwork.tasks`` location,
+    without importing task code. The first directory that has the task wins.
     """
     import importlib.util
 
@@ -156,8 +164,13 @@ def find_task_dirs(extra: list[Path] | None = None) -> dict[str, Path]:
         roots += [Path(p) for p in spec.submodule_search_locations]
     out: dict[str, Path] = {}
     for root in roots:
-        for path in sorted(Path(root).glob("*/task.yaml")):
-            out.setdefault(path.parent.name, path.parent)
+        found = {
+            path.parent
+            for name in (LEVEL0_FILE, V2_PACKAGE_FILE)
+            for path in Path(root).glob(f"*/{name}")
+        }
+        for directory in sorted(found):
+            out.setdefault(directory.name, directory)
     return out
 
 
@@ -172,10 +185,14 @@ class Package:
     session_type: str | None
     problems: list[str]
     found: bool = True
-    """Whether a package ``task.yaml`` was found (else level 0 is empty)."""
+    """Whether a package level 0 was found (else it is empty)."""
     v2_keys: dict[str, frozenset[str]] = field(default_factory=dict)
-    """Dotted v2 keys the package's ``task.yaml`` declares: ``""`` for ``default``,
-    each mode by name (every parent of a key is listed too)."""
+    """Dotted v2 keys the package declares, the ones its task code is handed:
+    ``""`` for the defaults, each mode by name (every parent of a key is listed
+    too). From ``task.v3.yaml`` through the alias table (:func:`declared_keys`), or
+    the keys of the v2 ``task.yaml``."""
+    source: str | None = None
+    """The file level 0 was read from (``task.v3.yaml`` or ``task.yaml``)."""
 
     def declares(self, key: str, mode: str | None) -> bool:
         """Whether the package's defaults, or the mode's block, hold ``key``."""
@@ -188,10 +205,15 @@ class Package:
 def load_package(
     task: str, task_dir: Path | None, table: AliasTable, relocated: Mapping | None
 ) -> Package:
-    """Convert a package ``task.yaml`` through the alias table."""
+    """A task package's level 0: its ``task.v3.yaml`` as it is, or, for a package
+    without one, its v2 ``task.yaml`` converted through the alias table (with the
+    map's barcode relocation)."""
+    if task_dir is not None and (task_dir / LEVEL0_FILE).is_file():
+        return load_level0(task, task_dir / LEVEL0_FILE, table)
     from murineshiftwork.logic.migrate.tree import read_yaml
 
-    raw = read_yaml(task_dir / "task.yaml") if task_dir else {}
+    found = task_dir is not None and (task_dir / V2_PACKAGE_FILE).is_file()
+    raw = read_yaml(task_dir / V2_PACKAGE_FILE) if found and task_dir else {}
     raw = raw or {}
     problems: list[str] = []
     proc = table.procedure(task)
@@ -222,12 +244,109 @@ def load_package(
         version=int(version) if version is not None else None,
         session_type=raw.get("session_type"),
         problems=problems,
-        found=task_dir is not None,
+        found=found,
         v2_keys={
             "": _dotted_keys(raw.get("default")),
             **{str(m): _dotted_keys(b) for m, b in (raw.get("mode") or {}).items()},
         },
+        source=V2_PACKAGE_FILE if found else None,
     )
+
+
+def load_level0(task: str, path: Path, table: AliasTable) -> Package:
+    """Read a package's ``task.v3.yaml``: ``tasks.<task>`` (``version``,
+    ``requires``, ``settings``, ``modes``), or for a task that becomes a procedure
+    ``procedures.<p>`` (``settings``, ``presets``). The values are taken as they
+    are; the alias table only says which v2 keys the task code is handed."""
+    from murineshiftwork.logic.migrate.tree import read_yaml
+
+    raw = read_yaml(path) or {}
+    proc = table.procedure(task)
+    section, name, modes_key = (
+        ("procedures", proc, "presets") if proc else ("tasks", task, "modes")
+    )
+    where = f"package {task}: {path.name}"
+    problems: list[str] = []
+    if raw.get("schema_version") != 3:
+        problems.append(f"{where}: schema_version {raw.get('schema_version')!r}, not 3")
+    block = (raw.get(section) or {}).get(name)
+    if not isinstance(block, Mapping):
+        problems.append(f"{where}: no {section}.{name}")
+        block = {}
+    settings = dict(block.get("settings") or {})
+    modes = {str(m): dict(b or {}) for m, b in (block.get(modes_key) or {}).items()}
+    requires = list(block.get("requires") or [])
+    version = block.get("version")
+    return Package(
+        settings=settings,
+        modes=modes,
+        requires=requires,
+        version=int(version) if version is not None else None,
+        session_type=None,
+        problems=problems,
+        v2_keys=declared_keys(table, task, settings, modes, requires),
+        source=LEVEL0_FILE,
+    )
+
+
+def declared_keys(
+    table: AliasTable,
+    task: str,
+    settings: Mapping[str, Any],
+    modes: Mapping[str, Mapping[str, Any]],
+    requires: Sequence[str],
+) -> dict[str, frozenset[str]]:
+    """The v2 keys a schema 3 level 0 declares, per level (``""``: the defaults).
+
+    A key is declared when the level holds the path the alias table moves it to
+    (a common entry gives way to the task's own entry for the same path), when it
+    becomes the task's ``requires`` and the package requires roles, or when it is
+    bound at bind and the task's own block names it: the table names a bound key
+    for a task because its code reads it. The common bound entries (ports, the
+    config dir, the reward substance) reach a task only through its own entry.
+    """
+    from murineshiftwork.logic.migrate.tree import split_path
+
+    proc = table.procedure(task)
+    entries = table.entries(task)
+    own_to = {a.to for k, a in entries.items() if a.to and table.own(task, k)}
+
+    def holds(level: Mapping[str, Any], path: list[str]) -> bool:
+        node: Any = level
+        for part in path:
+            if not isinstance(node, Mapping) or part not in node:
+                return False
+            node = node[part]
+        return True
+
+    def keys(level: Mapping[str, Any], defaults: bool) -> frozenset[str]:
+        out: set[str] = set()
+        for key, alias in entries.items():
+            own = table.own(task, key)
+            to = alias.to or ""
+            if alias.status == "dropped" or key.startswith("run."):
+                continue
+            if alias.status == "derived-at-bind":
+                hit = defaults and own
+            elif to == "task.requires":
+                hit = defaults and bool(requires)
+            elif not own and to in own_to:
+                hit = False
+            elif to.startswith("settings."):
+                hit = holds(level, split_path(to)[1:])
+            elif proc and to.startswith(f"procedures.{proc}.settings."):
+                hit = holds(level, split_path(to)[3:])
+            else:
+                hit = False
+            if hit:
+                parts = key.split(".")
+                out |= {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+        return frozenset(out)
+
+    return {
+        "": keys(settings, True),
+        **{str(m): keys(block, False) for m, block in modes.items()},
+    }
 
 
 def _dotted_keys(block: Any, prefix: str = "") -> frozenset[str]:

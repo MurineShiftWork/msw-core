@@ -272,6 +272,14 @@ class AliasTable:
                 return True
         return False
 
+    def own(self, task: str, key: str) -> bool:
+        """Whether ``task``'s own block names ``key`` (not only the common entries)."""
+        block = self.blocks.get(task) or {}
+        return key in (block.get("keys") or {}) or any(
+            key in (block.get(name) or [])
+            for name in ("moved", "moved_unread", "procedure_moved")
+        )
+
     def entries(self, task: str) -> dict[str, Alias]:
         """Return every explicitly named entry of ``task`` (patterns excluded)."""
         return dict(self._index.get(task, {}))

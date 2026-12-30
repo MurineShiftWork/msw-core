@@ -154,9 +154,30 @@ def load_task_module(task_name: str):
 
 
 def _task_yaml_path(task_name: str) -> Path:
+    """The package's level-0 file: ``task.v3.yaml``, else its v2 ``task.yaml``."""
     mod = load_task_module(task_name)
     assert mod.__file__ is not None
-    return Path(mod.__file__).parent / "task.yaml"
+    here = Path(mod.__file__).parent
+    level0 = here / "task.v3.yaml"
+    return level0 if level0.is_file() else here / "task.yaml"
+
+
+def _package_modes(path: Path) -> dict[str, list[str]]:
+    """The package's modes and the keys each sets, as its level-0 file names them: a
+    ``task.v3.yaml``'s ``tasks.<t>.modes`` (a procedure's ``procedures.<p>.presets``)
+    with dotted schema 3 keys, a v2 ``task.yaml``'s ``mode`` with its flat keys."""
+    if path.name != "task.v3.yaml":
+        modes = read_task_modes(str(path)) if path.exists() else {}
+        return {str(m): sorted(b or {}) for m, b in modes.items()}
+    import yaml
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, list[str]] = {}
+    for section, key in (("tasks", "modes"), ("procedures", "presets")):
+        for block in (raw.get(section) or {}).values():
+            for mode, body in ((block or {}).get(key) or {}).items():
+                out[str(mode)] = sorted(_dotted_leaves(body or {}))
+    return out
 
 
 def _config(config_dir: str = "", files: Sequence[str] = ()) -> Any:
@@ -247,7 +268,11 @@ def run_tasks_defaults(task="", **kwargs):
 
     yaml_path = _task_yaml_path(name)
     if not yaml_path.exists():
-        print(f"Error: no task.yaml found for '{name}' at {yaml_path}", file=sys.stderr)
+        print(
+            f"Error: no task.v3.yaml or task.yaml found for '{name}' at "
+            f"{yaml_path.parent}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     print(f"# {name} :  {yaml_path}\n")
@@ -292,8 +317,8 @@ def _dotted_leaves(value: Any, prefix: str = "") -> list[str]:
 def run_tasks_modes(task="", config_dir="", files=(), **kwargs):
     """Print the modes ``--mode`` accepts for a task.
 
-    The installed package's modes (its ``task.yaml``, keys as the package names
-    them); with a config (``-cd``, the host file's ``paths.config``, ``-f``) also the
+    The installed package's modes (its ``task.v3.yaml``, else its v2 ``task.yaml``;
+    keys as the file names them); with a config (``-cd``, the host file's ``paths.config``, ``-f``) also the
     modes the config defines (``tasks.<task>.modes``, a procedure's
     ``procedures.<p>.presets``), each with its file and line and its schema 3 keys.
     A mode both define is applied as the package's with the config's on top.
@@ -315,8 +340,7 @@ def run_tasks_modes(task="", config_dir="", files=(), **kwargs):
         )
         sys.exit(1)
 
-    yaml_path = _task_yaml_path(name)
-    package = read_task_modes(str(yaml_path)) if yaml_path.exists() else {}
+    package = _package_modes(_task_yaml_path(name))
     config = _config(config_dir, files)
     defined = _config_modes(config, name) if config is not None else {}
 
@@ -327,7 +351,7 @@ def run_tasks_modes(task="", config_dir="", files=(), **kwargs):
     print(f"\n{name} modes:\n")
     for mode_name in sorted(set(package) | set(defined)):
         if mode_name in package:
-            keys = ", ".join(sorted(package[mode_name] or {}))
+            keys = ", ".join(package[mode_name])
             print(f"  {mode_name:<30}  [package]  " + (f"sets: {keys}" if keys else ""))
         if mode_name in defined:
             where, leaves = defined[mode_name]
