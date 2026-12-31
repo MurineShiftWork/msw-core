@@ -292,7 +292,7 @@ def check_secrets(host: Any, machine: Any) -> dict[str, Any]:
     found, missing = [], []
     for name in sorted(referenced):
         try:
-            found.append(f"{name} ({resolve_secret(name).source})")
+            found.append(f"{name} ({resolve_secret(name, host=host).source})")
         except (SecretError, HostConfigError) as exc:
             missing.append(_line(exc))
     unused = sorted(set(host.secrets) - referenced)

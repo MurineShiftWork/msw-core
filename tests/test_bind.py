@@ -260,6 +260,24 @@ def test_secrets_are_filled_and_only_their_source_recorded(
     )
 
 
+def test_secrets_resolve_against_the_host_bind_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # no default host file anywhere: only the passed host defines the secret
+    monkeypatch.delenv("MSW_MACHINE_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("RIG_A_AGENTS", "agent-s3cret")
+    run = _run(_tree(tmp_path / "t"))
+    host = _host(
+        services={"lab": {"token": {"secret": "camera_agent_token"}}},
+        secrets={"camera_agent_token": {"env": "RIG_A_AGENTS"}},
+    )
+    bound = bind(run, host, simulate=True, claims=CLAIMS)
+    assert bound.secret_filled("services")["lab"]["token"].reveal() == "agent-s3cret"
+    assert "agent-s3cret" not in bound.to_record(NOW).to_json()
+    assert "camera_agent_token" in bound.secrets
+
+
 def test_a_stale_calibration_warns(tmp_path: Path) -> None:
     machine = _machine()
     machine["boxes"]["box"]["valves"][1]["calibration"] = _calibration(
