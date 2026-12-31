@@ -443,6 +443,8 @@ class TaskProcess:
             linked_to=linked_to,
             session_type=_session_type,
             acq_version=None,
+            # schema 3: the namespace the run resolved with; else the built-in one
+            namespace=self.input_kwargs.get("namespace"),
         )
         self.input_kwargs["task_name"] = self.task_name
         self.input_kwargs["session_paths"] = self.session_paths
@@ -978,6 +980,8 @@ class TaskProcess:
                 "namespace_version": self.session_paths.get(
                     "namespace_spec_version", ""
                 ),
+                # which namespace built the paths: name, version, source, sha256
+                "namespace": dict(self.session_paths.get("namespace") or {}),
                 "acq_type": self.session_paths.get("acq_type", ""),
                 "acq_version": self.session_paths.get("acq_version"),
                 "task_version": self.task_version,

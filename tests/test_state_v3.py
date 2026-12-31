@@ -36,6 +36,7 @@ def _tree(root: Path) -> Path:
         "machines/rig.yaml": {
             "machines": {
                 "rig": {
+                    "namespace": "msw",
                     "os": "linux",
                     "devices": {"bpod": {"type": "bpod", "port": "ttyACM0"}},
                     "boxes": {

@@ -947,12 +947,14 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     args_dict = _evaluate_log_level(args_dict=args_dict)
     args_dict = _evaluate_task(args_dict=args_dict)
     args_dict = _evaluate_metadata(args_dict=args_dict)
-    # -s is the subject's key, its folder name or an alias; the run resolves the
-    # key, and the session, its files and logs use the folder name
-    subject = subject_of_run(config, args_dict["subject"])
+    # the namespace the setup (or its machine) names: -s is the subject's key, its
+    # folder name under it or an alias; the run resolves the key, and the session,
+    # its files and logs use the folder name
+    namespace = config.namespace(args_dict["setup"]).namespace
+    subject = subject_of_run(config, args_dict["subject"], namespace)
     args_dict["subject_key"] = subject.key
     args_dict["subject"] = subject.folder
-    args_dict["subject_ids"] = subject_ids(config, subject.key)
+    args_dict["subject_ids"] = subject_ids(config, subject.key, namespace)
     setup_logging(
         level=args_dict["log_level"],
         log_file=args_dict["log_file"],
@@ -970,10 +972,12 @@ def evaluate_args_v3(args_dict: dict) -> dict:
         host_set=args_dict.get("host_set") or [],
         state_to=args_dict.get("state_to") or None,
     )
-    from murineshiftwork.logic.run_v3 import print_run_summary
+    from murineshiftwork.logic.run_v3 import namespace_of_run, print_run_summary
     from murineshiftwork.logic.state_v3 import StateRecorder
 
     print_run_summary(prepared)
+    # session paths are built with the spec the run resolved with
+    args_dict["namespace"] = namespace_of_run(prepared.run)
 
     # the task may read its state before the session exists: route it from here
     StateRecorder(prepared).activate()

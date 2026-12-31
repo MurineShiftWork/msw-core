@@ -225,6 +225,12 @@ def test_ids_are_stable_across_runs(v2: Path) -> None:
     assert first.files == second.files
     machine = first.files["machines/rig-a.yaml"]["machines"]["rig-a"]
     assert machine["id"] == tree.entity_id("machine", "rig-a")
+    assert machine["namespace"] == "msw"  # every machine names it: no run defaults
+
+
+def test_migrate_takes_a_builtin_namespace_only(v2: Path) -> None:
+    with pytest.raises(tree.MigrationError, match="--namespace: namespace 'x.yaml'"):
+        tree.plan_migration(v2, _map(), ALIASES, namespace="x.yaml")
 
 
 def test_a_setups_shared_keys_stay_with_their_task(v2: Path) -> None:

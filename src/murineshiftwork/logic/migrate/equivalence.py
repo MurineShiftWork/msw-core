@@ -468,7 +468,8 @@ class Equivalence:
             {p for t in self.table.tasks() if (p := self.table.procedure(t))}
         )
         self._reach_cache: dict[str, tuple[str, ...]] = {}
-        self._subject_names: dict[str, tuple[str, str]] | None = None
+        self._subject_names: dict[str, dict[str, tuple[str, str]]] = {}
+        self.namespaces: dict[str, Any] | None = None  # built-in content carried
         self._unreached_paths: dict[str, set] = defaultdict(set)
         self.load_reference = (
             load_reference
@@ -489,23 +490,41 @@ class Equivalence:
             return "excluded setup"
         if combo["subject"] in self.excluded_subjects:
             return "excluded subject"
-        if self.subject_key(combo["subject"]) is None:
-            return "subject not in the schema 3 tree"
         if combo["setup"] not in self.document.setups:
             return "setup not in the schema 3 tree"
+        if self.subject_key(combo["subject"], combo["setup"]) is None:
+            return "subject not in the schema 3 tree"
         if combo["task"] not in self.packages:
             return "task not in the alias table"
         return None
 
-    def subject_key(self, name: str) -> str | None:
-        """The key of the subject ``name`` selects (its key, its folder name, a v2
-        baseline's subject, or an alias), or None."""
-        names = getattr(self, "_subject_names", None)
-        if names is None:
-            from murineshiftwork.config import subject_names
+    def subject_key(self, name: str, setup: str) -> str | None:
+        """The key of the subject ``name`` selects in a run of ``setup`` (its key,
+        its folder name under the setup's namespace, so a v2 baseline's subject,
+        or an alias), or None."""
+        from murineshiftwork.config import subject_names
+        from murineshiftwork.config.layered_resolve import run_namespace
 
-            names = self._subject_names = subject_names(self.document.subjects)
-        found = names.get(name)
+        subjects = self.document.subjects
+        if name in subjects:
+            return name
+        for key, subject in subjects.items():
+            if name in subject.identity.aliases:
+                return key
+        if name.startswith("_"):
+            return None  # a test subject's folder name is its key
+        cache = getattr(self, "_subject_names", None)
+        if not isinstance(cache, dict):
+            cache = self._subject_names = {}
+        if setup not in cache:
+            namespace = run_namespace(
+                self.loaded,
+                setup,
+                load_reference=self.load_reference,
+                builtins=getattr(self, "namespaces", None),
+            ).namespace
+            cache[setup] = subject_names(self.document.subjects, namespace)
+        found = cache[setup].get(name)
         return found[0] if found else None
 
     def request(
@@ -532,7 +551,7 @@ class Equivalence:
         proc = self.table.procedure(task)
         if proc:
             return RunRequest.procedure_run(combo["setup"], proc, preset=mode, **kw)
-        subject = self.subject_key(combo["subject"]) or combo["subject"]
+        subject = self.subject_key(combo["subject"], combo["setup"]) or combo["subject"]
         return RunRequest.session(combo["setup"], subject, task, mode=mode, **kw)
 
     def resolve_combo(
@@ -576,6 +595,8 @@ class Equivalence:
         }
         if self.load_reference is not None:
             kw["load_reference"] = self.load_reference
+        if getattr(self, "namespaces", None):
+            kw["namespaces"] = self.namespaces
         if request.kind == "procedure":
             return resolve_layered(
                 self.loaded, request, package_presets=pkg.modes, **kw

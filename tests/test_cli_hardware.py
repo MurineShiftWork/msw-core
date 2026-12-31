@@ -44,6 +44,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> Path:
                 schema_version: 3
                 machines:
                   bench:
+                    namespace: msw
                     os: linux
                     devices:
                       bpod: {{type: bpod, port: {pty}}}

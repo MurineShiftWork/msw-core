@@ -262,6 +262,7 @@ class CameraSession:
         if policy not in POLICIES:
             raise ValueError(f"camera failure policy {policy!r}; expected {POLICIES}")
         self.policy = policy
+        self.namespace: Any = None  # the run's (CameraSession.from_run)
         self._load = backend_loader
         self._runs = [_GroupRun(group=g, specs=unit_specs(g)) for g in groups]
         self._opened = False
@@ -308,7 +309,9 @@ class CameraSession:
             for g in args_dict.get("camera_groups") or []
             if g.record == "always" or record_video
         ]
-        return cls(groups, policy=run_camera_failure(args_dict))
+        session = cls(groups, policy=run_camera_failure(args_dict))
+        session.namespace = args_dict.get("namespace")
+        return session
 
     @classmethod
     def _simulated(cls, record_video: bool) -> CameraSession:
@@ -426,6 +429,7 @@ class CameraSession:
                     linked_to=sp["host_session_name"],
                     datetime_str=sp["datetime"],
                     printout=False,
+                    namespace=self.namespace,  # the behaviour acquisition's
                 )
                 targets[run.group.name] = CameraTarget(
                     acqdir=str(paths["session_folder"]),

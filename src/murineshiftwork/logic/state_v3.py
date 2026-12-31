@@ -107,11 +107,18 @@ class StateRecorder:
         #: which tasks receive as ``subject``
         self.subject_names = {self.subject} if self.subject else set()
         subjects = getattr(self._document, "subjects", None) or {}
-        if self.subject in subjects:
+        run = getattr(prepared, "run", None)
+        if self.subject in subjects and getattr(run, "namespace", None) is not None:
             from murineshiftwork.config import subject_dir_of
 
+            from murineshiftwork.logic.run_v3 import namespace_of_run
+
             self.subject_names.add(
-                subject_dir_of(self.subject, subjects[self.subject].identity)
+                subject_dir_of(
+                    self.subject,
+                    subjects[self.subject].identity,
+                    namespace_of_run(run),
+                )
             )
         self.simulated = bool(getattr(prepared.bound, "simulated", False))
         self.connector: Any = None

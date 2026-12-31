@@ -331,9 +331,17 @@ class Migrator:
         map_data: Mapping,
         table: AliasTable,
         extra_subjects: list[Path] | None = None,
+        namespace: str = "msw",
     ):
+        from murineshiftwork.namespace import NamespaceError, builtin_namespace
+
         self.root = Path(v2_root)
         self.extra_subjects = [Path(p) for p in extra_subjects or []]
+        try:
+            self.namespace = builtin_namespace(namespace)
+        except NamespaceError as exc:
+            raise MigrationError(f"--namespace: {exc}") from None
+        self.namespace_ref = namespace
         self.map = map_data
         self.table = table
         self.plan = Plan()
@@ -376,7 +384,11 @@ class Migrator:
             if name in self.excluded_machines:
                 continue
             spec = spec or {}
-            machine: dict[str, Any] = {"id": entity_id("machine", name)}
+            # every machine names the namespace its runs use: no run defaults one
+            machine: dict[str, Any] = {
+                "id": entity_id("machine", name),
+                "namespace": self.namespace_ref,
+            }
             if spec.get("os"):
                 machine["os"] = spec["os"]
             if spec.get("settings"):
@@ -1021,9 +1033,9 @@ class Migrator:
 
     def build_subjects(self) -> dict[str, tuple[dict, dict]]:
         """The subjects by key (subject id); :attr:`Plan.subjects` maps each v2 name
-        to its key."""
-        from murineshiftwork.namespace.paths import split_subject_dir
-
+        to its key. A v2 name is split by the subject_dir rule of the namespace the
+        migration writes on the machines."""
+        split_subject_dir = self.namespace.split_subject_dir
         out: dict[str, tuple[dict, dict]] = {}
         files = self.v2_files("subjects")
         extra: set[str] = set()
@@ -1399,11 +1411,14 @@ def plan_migration(
     *,
     allow_dirty: bool = False,
     extra_subjects: list[Path] | None = None,
+    namespace: str = "msw",
 ) -> Plan:
     """Build the migration plan for a v2 tree.
 
     ``extra_subjects`` are directories of v2 subject files outside the tree (retired
     subjects) migrated as well, so a check against an older baseline covers them.
+    ``namespace`` is the built-in namespace written on every machine
+    (``machines.<m>.namespace``); its subject_dir rule splits the v2 subject names.
     """
     from murineshiftwork.logic.config.io import is_schema3_tree
 
@@ -1414,7 +1429,9 @@ def plan_migration(
         raise MigrationError(
             f"{v2_root} has no setups/ directory: not a v2 config tree"
         )
-    migrator = Migrator(v2_root, map_data, AliasTable(aliases), extra_subjects)
+    migrator = Migrator(
+        v2_root, map_data, AliasTable(aliases), extra_subjects, namespace
+    )
     migrator.plan.source = source_state(v2_root)
     if migrator.plan.source.get("dirty") and not allow_dirty:
         migrator.refuse(f"{v2_root} has uncommitted changes; migrate a clean checkout")

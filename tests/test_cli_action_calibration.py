@@ -47,6 +47,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         {
             "machines": {
                 "rig": {
+                    "namespace": "msw",
                     "os": "linux",
                     "devices": {
                         "bpod-1": {"type": "bpod", "port": str(port)},

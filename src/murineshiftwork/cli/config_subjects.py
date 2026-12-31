@@ -2,8 +2,12 @@
 
 A schema 3 subject is keyed by its subject id; its folder name, the string session
 paths, LabWatch and every reader use, is built from the key and the identity fields
-by the namespace in use (``subject_dir_of``). Before a tree replaces a v2 tree, the
-built name must equal today's for every subject. Each source is compared on its own:
+by a namespace (``subject_dir_of``). The command has no setup, so the namespace is
+``--namespace`` (a built-in name or a spec file), else the one namespace the tree's
+machines and setups name; a tree naming several needs ``--namespace``. Before a
+tree replaces a v2 tree, the built name must equal today's for every subject; a
+subject that builds no name under the namespace is a mismatch too. Each source is
+compared on its own:
 
 - ``--v2 DIR``: every v2 subject file (``subjects/<name>.yaml``, the name is the
   folder name). The tree's subject with the same ``id`` (migrate derives it from the
@@ -40,33 +44,42 @@ class SourceCheck:
     mismatches: list[str] = field(default_factory=list)
 
 
-def _builds(document: Any) -> tuple[dict[str, str], dict[str, str]]:
-    """Folder name to key, and subject id (``id``) to key, of every subject."""
-    from murineshiftwork.config import subject_dir_of
+def _builds(
+    document: Any, namespace: Any
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Folder name to key, subject id (``id``) to key, and the subjects that build
+    no folder name under ``namespace`` (one line each)."""
+    from murineshiftwork.config import check_subject
 
     folders: dict[str, str] = {}
     ids: dict[str, str] = {}
+    invalid: list[str] = []
     for key, subject in document.subjects.items():
-        folders[subject_dir_of(key, subject.identity)] = key
+        try:
+            folders[check_subject(key, subject, namespace)] = key
+        except ValueError as exc:
+            invalid.append(f"tree: {exc}")
         if subject.id:
             ids[subject.id] = key
-    return folders, ids
+    return folders, ids, invalid
 
 
 def check_names(
     document: Any,
     label: str,
     names: Iterable[str],
+    namespace: Any,
     ids: Mapping[str, str] | None = None,
 ) -> SourceCheck:
-    """Compare ``names`` (folder names) with the folder names the tree builds.
+    """Compare ``names`` (folder names) with the folder names the tree builds under
+    ``namespace``.
 
     ``ids`` maps a name to the subject ``id`` the tree should hold for it (v2 files).
     """
     from murineshiftwork.config import subject_dir_of
-    from murineshiftwork.namespace.paths import split_subject_dir
 
-    folders, by_id = _builds(document)
+    split_subject_dir = namespace.split_subject_dir
+    folders, by_id, _ = _builds(document, namespace)
     out = SourceCheck(label)
     for name in sorted(set(names)):
         if name in folders and (
@@ -84,7 +97,10 @@ def check_names(
         if key is None:
             out.absent.append(name)
             continue
-        built = subject_dir_of(key, document.subjects[key].identity)
+        try:
+            built = subject_dir_of(key, document.subjects[key].identity, namespace)
+        except ValueError as exc:
+            built = f"no name ({exc})"
         out.mismatches.append(f"{label}: {name}: subject {key} builds {built!r}")
     return out
 
@@ -113,16 +129,25 @@ def run_config_check_subjects(
     v2_dir: str = "",
     golden_dir: str = "",
     data_dir: str = "",
+    namespace: str = "",
     **_: Any,
 ) -> None:
     """Handler for ``msw config check-subjects``."""
-    from murineshiftwork.cli.entities import EntityCommandError, _config
+    from murineshiftwork.cli.entities import (
+        EntityCommandError,
+        _config,
+        subject_namespace,
+    )
 
     config = _config(config_dir, files or [])
     document = config.bridge.document
-    folders, _ = _builds(document)
+    ns = subject_namespace(config, namespace)
+    _, _, invalid = _builds(document, ns)
     real = [k for k in document.subjects if not k.startswith("_")]
     print(f"tree: {len(document.subjects)} subjects ({len(real)} not test subjects)")
+    print(f"namespace: {ns.label} ({ns.source}, sha256 {ns.sha256[:12]})")
+    for line in invalid:
+        print(f"MISMATCH {line}", file=sys.stderr)
     checks: list[SourceCheck] = []
     for flag, value in (
         ("--v2", v2_dir),
@@ -133,16 +158,17 @@ def run_config_check_subjects(
             raise EntityCommandError(f"{flag} {value}: not a directory")
     if v2_dir:
         names, ids = v2_names(Path(v2_dir))
-        checks.append(check_names(document, "v2 tree", names, ids))
+        checks.append(check_names(document, "v2 tree", names, ns, ids))
     if golden_dir:
-        checks.append(check_names(document, "golden", golden_names(Path(golden_dir))))
+        golden = golden_names(Path(golden_dir))
+        checks.append(check_names(document, "golden", golden, ns))
     if data_dir:
-        checks.append(check_names(document, "data", data_names(Path(data_dir))))
+        checks.append(check_names(document, "data", data_names(Path(data_dir)), ns))
     if not checks:
         raise EntityCommandError(
             "msw config check-subjects: give --v2 DIR, --golden DIR or --data DIR"
         )
-    failed = False
+    failed = bool(invalid)
     for check in checks:
         print(
             f"{check.label}: {check.match} match, {len(check.mismatches)} mismatch, "
