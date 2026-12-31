@@ -1075,7 +1075,7 @@ def run_prechecks_v3(args_dict: dict, prepared, patched: dict):
         opened=frozenset(patched.get("required_devices") or ["bpod"]),
         camera_groups=groups,
         camera_policy=args_dict.get("camera_failure") or "raise",
-        sound_device=pc.sound_device(patched),
+        sound_device=pc.sound_device(patched, prepared.bound),
         attach=attach,
         data_dir=args_dict.get("out_path") or "",
         simulate=simulate,

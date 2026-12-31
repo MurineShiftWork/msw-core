@@ -101,7 +101,13 @@ def setup_plan(
         opened=frozenset(patched.get("required_devices") or ["bpod"]) if task else None,
         camera_groups=list(args.get("camera_groups") or []),
         camera_policy=setup_config.camera_failure or "raise",
-        sound_device=pc.sound_device(patched) if task else None,
+        sound_device=(
+            pc.sound_device(patched, bound)
+            if task
+            else pc.setup_sound_device(bound)
+            if pc.uses_sound(bound)
+            else None
+        ),
         attach=None,
         data_dir=out_path,
         simulate=False,

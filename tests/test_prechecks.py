@@ -342,18 +342,83 @@ def test_the_sound_device_a_run_opens(settings: dict, device: str | None) -> Non
     assert pc.sound_device(settings) == device
 
 
-def test_a_missing_sound_device_fails(monkeypatch) -> None:
+def _fake_sound(monkeypatch, named: dict, default: dict | None) -> None:
+    """Devices by name (find_sound_device) and PortAudio's default output."""
+    import sys
+
     import murineshiftwork.logic.sounds as sounds
 
-    monkeypatch.setattr(sounds, "find_sound_device", lambda name: [])
+    def find(target_device=None, **_):
+        hit = [(i, d) for i, d in named.items() if target_device in d["name"]]
+        return hit[0] if hit else []
+
+    def query_devices(kind=None):
+        if default is None:
+            raise RuntimeError("Error querying device -1")
+        return default
+
+    monkeypatch.setattr(sounds, "find_sound_device", find)
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        SimpleNamespace(
+            query_devices=query_devices, default=SimpleNamespace(device=(0, 7))
+        ),
+    )
+
+
+def test_the_named_sound_device_passes(monkeypatch) -> None:
+    _fake_sound(monkeypatch, {3: {"name": "card out"}}, {"name": "speakers"})
+    assert pc._sound_device("card") == (pc.OK, "[3] card out")
+
+
+def test_a_missing_sound_device_follows_the_runs_fallback_and_warns(
+    monkeypatch,
+) -> None:
+    _fake_sound(monkeypatch, {5: {"name": "XONAR SOUND CARD"}}, {"name": "spk"})
+    assert pc._sound_device("card") == (
+        pc.WARN,
+        "'card' not found; the run uses the fallback device [5] XONAR SOUND CARD",
+    )
+    _fake_sound(monkeypatch, {}, {"name": "speakers"})
+    assert pc._sound_device("card") == (
+        pc.WARN,
+        "'card' not found; the run uses the default output [7] speakers",
+    )
+
+
+def test_only_a_host_without_an_output_device_fails(monkeypatch) -> None:
+    _fake_sound(monkeypatch, {}, None)
     assert pc._sound_device("card") == (
         pc.FAIL,
-        "no output device named 'card' on this host",
+        "no output device on this host (looked for 'card')",
     )
-    monkeypatch.setattr(
-        sounds, "find_sound_device", lambda name: (3, {"name": "card out"})
-    )
-    assert pc._sound_device("card") == (pc.OK, "[3] card out")
+
+
+def test_the_precheck_and_the_run_pick_the_same_device(monkeypatch) -> None:
+    from murineshiftwork.logic.sounds import resolve_output_device
+
+    _fake_sound(monkeypatch, {}, {"name": "speakers"})
+    found = resolve_output_device("card")
+    assert (found.index, found.name, found.how) == (7, "speakers", "default")
+    assert resolve_output_device("card", allow_default=False) is None
+
+
+@pytest.mark.parametrize(
+    ("uses", "devices", "expected"),
+    [
+        ({"sound": "spk"}, {"spk": {"device": "card"}}, "card"),
+        ({"sound": "spk"}, {"spk": {}}, pc.DEFAULT_SOUND_DEVICE),
+        ({}, {}, pc.DEFAULT_SOUND_DEVICE),
+    ],
+)
+def test_without_a_device_in_the_settings_the_setups_is_checked(
+    uses: dict, devices: dict, expected: str
+) -> None:
+    bound = SimpleNamespace(run=SimpleNamespace(uses=uses), devices=devices)
+    assert pc.sound_device({"enable_sound": True}, bound) == expected
+    assert pc.setup_sound_device(bound) == expected
+    assert pc.uses_sound(bound) is bool(uses)
 
 
 def test_the_table_prints_every_row(capsys) -> None:

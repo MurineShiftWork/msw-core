@@ -49,6 +49,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> Path:
                     devices:
                       bpod: {{type: bpod, port: {pty}}}
                       scale: {{type: scale, port: /dev/ttyMSWNOPE}}
+                      speaker: {{type: sound, device: card-a}}
                 """,
             "setups/rig.yaml": """\
                 schema_version: 3
@@ -59,6 +60,9 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> Path:
                   rig-scale:
                     machine: bench
                     uses: {bpod: bpod, scale: scale}
+                  rig-sound:
+                    machine: bench
+                    uses: {bpod: bpod, sound: speaker}
                 """,
             "subjects/_test_subject.yaml": """\
                 schema_version: 3
@@ -92,6 +96,29 @@ def test_every_device_and_service_of_the_setup_is_checked(rig, capsys) -> None:
     assert "Hardware check: setup 'rig'" in out
     assert "bpod (bpod)" in out and "data dir" in out
     assert out.rstrip().endswith("2 prechecks: 2 ok")
+
+
+def test_a_setup_check_without_a_task_checks_the_setups_sound_device(
+    rig, capsys, monkeypatch
+) -> None:
+    import murineshiftwork.logic.sounds as sounds
+
+    asked = []
+
+    def resolve(name, **_):
+        asked.append(name)
+        return sounds.OutputDevice(2, {"name": "speakers"}, "default")
+
+    monkeypatch.setattr(sounds, "resolve_output_device", resolve)
+    assert hardware_check("rig-sound", as_json=True) == 0
+    out = json.loads(capsys.readouterr().out)
+    (row,) = [c for c in out["prechecks"]["checks"] if c["device"].startswith("sound")]
+    assert asked == ["card-a"]
+    assert row["result"] == "warn"
+    assert (
+        row["detail"]
+        == "'card-a' not found; the run uses the default output [2] speakers"
+    )
 
 
 def test_a_missing_device_fails_the_check(rig, capsys) -> None:

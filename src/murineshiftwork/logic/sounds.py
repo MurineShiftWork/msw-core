@@ -2,6 +2,7 @@ import logging
 import platform
 import threading
 import warnings
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -74,8 +75,71 @@ def find_sound_device(target_device=None, return_first=True, prefer_wasapi=True)
     return matches
 
 
+FALLBACK_SOUND_DEVICE = "XONAR SOUND CARD"
+"""The device tried when the named one is not on this host, before the default output."""
+
+
+@dataclass(frozen=True)
+class OutputDevice:
+    """The output device a sound opens (:func:`resolve_output_device`).
+
+    Attributes:
+        index: the PortAudio device index (``None``: PortAudio's default).
+        info: the device's PortAudio record (``name``, ``default_samplerate``, ...).
+        how: ``named`` (the device asked for), ``fallback``
+            (:data:`FALLBACK_SOUND_DEVICE`) or ``default`` (the default output).
+    """
+
+    index: int | None
+    info: dict = field(default_factory=dict)
+    how: str = "named"
+
+    @property
+    def name(self) -> str:
+        return str(self.info.get("name", "?"))
+
+
+def resolve_output_device(
+    name: str | None,
+    *,
+    fallback: str | None = FALLBACK_SOUND_DEVICE,
+    allow_default: bool = True,
+) -> OutputDevice | None:
+    """The output device a sound asked to play on ``name`` opens on this host: the
+    device named ``name``, else ``fallback``, else (``allow_default``) PortAudio's
+    default output; ``None`` when there is none.
+
+    The run (:class:`StereoSound`) and its precheck both call this, so the precheck
+    passes exactly when the run will find a device, and names the one it will use.
+
+    Raises:
+        ImportError: the sound library is not installed.
+        Exception: PortAudio could not list the devices.
+    """
+    for target, how in ((name, "named"), (fallback, "fallback")):
+        if not target or (how == "fallback" and target == name):
+            continue
+        found = find_sound_device(target_device=target)
+        if found:
+            index, info = found
+            return OutputDevice(index, dict(info), how)
+    if not allow_default:
+        return None
+    import sounddevice as sd
+
+    try:
+        info = sd.query_devices(kind="output")
+    except Exception:  # noqa: BLE001 - PortAudio: no default output device
+        return None
+    if not info:
+        return None
+    default = sd.default.device
+    index = default[1] if isinstance(default, list | tuple) else default
+    return OutputDevice(index, dict(info), "default")
+
+
 class StereoSound:
-    default_sound_device = "XONAR SOUND CARD"
+    default_sound_device = FALLBACK_SOUND_DEVICE
     default_ttl_channel = 1  # choices: 0 or 1 -> idx of position on
     default_ttl_duration = 0.001  # 1 ms
     # How the two output channels are filled (see _make_sound):
@@ -122,47 +186,34 @@ class StereoSound:
         self._play_buffer: np.ndarray | None = None
         self._play_pos = 0
 
-        found_input_device = (
-            find_sound_device(target_device=sound_device)
-            if sound_device is not None
-            else None
+        chosen = resolve_output_device(
+            sound_device,
+            fallback=self.default_sound_device,
+            allow_default=allow_sys_default_device,
         )
-        self.sound_device = found_input_device or find_sound_device(
-            target_device=self.default_sound_device
-        )
-
-        if not self.sound_device:
-            if not allow_sys_default_device:
-                raise ValueError(
-                    f"No sound device found for input '{sound_device}' "
-                    f"or default '{self.default_sound_device}'"
-                )
-            # Fall back to PortAudio's real default output. The previous literal
-            # "sysdefault" is an ALSA-only name and is NOT a valid PortAudio device
-            # on Windows, so the stream open / sd.play silently failed there (no
-            # audio). Resolving the actual default output works cross-platform.
-            import sounddevice as sd
-
-            try:
-                out_dict = sd.query_devices(kind="output")
-                out_idx = (
-                    sd.default.device[1]
-                    if isinstance(sd.default.device, list | tuple)
-                    else sd.default.device
-                )
-            except Exception as exc:
-                logging.warning(
-                    "Could not query a default output device (%s); using None.", exc
-                )
-                out_dict, out_idx = {}, None
-            self.sound_device = (out_idx, out_dict)
-            logging.warning(
-                "Sound device '%s' not found; falling back to the default output "
-                "'%s' (idx %s).",
-                sound_device or self.default_sound_device,
-                out_dict.get("name", "?"),
-                out_idx,
+        if chosen is None and not allow_sys_default_device:
+            raise ValueError(
+                f"No sound device found for input '{sound_device}' "
+                f"or default '{self.default_sound_device}'"
             )
+        if chosen is None:
+            logging.warning(
+                "Sound device '%s' not found and no default output; using None.",
+                sound_device or self.default_sound_device,
+            )
+            self.sound_device: tuple[int | None, dict] = (None, {})
+        else:
+            # a found device is the (index, info) tuple callers read
+            self.sound_device = (chosen.index, chosen.info)
+            if chosen.how != "named" and sound_device:
+                logging.warning(
+                    "Sound device '%s' not found; falling back to %s output "
+                    "'%s' (idx %s).",
+                    sound_device,
+                    "the" if chosen.how == "fallback" else "the default",
+                    chosen.name,
+                    chosen.index,
+                )
 
         _dev_dict = (
             self.sound_device[1] if not isinstance(self.sound_device, str) else {}
