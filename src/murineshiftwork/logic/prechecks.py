@@ -46,9 +46,10 @@ run's hooks get no service, so nothing is pushed. ``--push`` opts a simulated ru
 into its services (other than Open Ephys): they are checked and the hooks reach
 them. The data dir and the secrets are checked as for a real run.
 
-**Running.** Checks run in a bounded thread pool (:data:`MAX_WORKERS`); each has its
-own timeout, and a check that does not answer in time fails with ``no answer
-within N s`` (its thread is left to end on its own). The result is one table
+**Running.** Every check starts at once in its own daemon thread; each has its own
+timeout, and a check that does not answer in time fails with ``no answer within N
+s``. Its thread is abandoned: being a daemon, a check that never returns neither
+holds the other checks nor keeps msw from exiting. The result is one table
 (device, check, result, time, detail) and :class:`PrecheckReport`, which
 ``run.json`` records as ``prechecks`` (outside the payload hash). A required
 failure refuses the run in one line; ``--debug`` runs anyway, with a warning.
@@ -61,11 +62,10 @@ import logging
 import os
 import shutil
 import socket
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -82,7 +82,6 @@ FAIL: Final = "fail"
 SIMULATED: Final = "simulated"
 SKIP: Final = "skip"
 
-MAX_WORKERS: Final = 8
 SERIAL_TIMEOUT_S: Final = 5.0
 HTTP_TIMEOUT_S: Final = 3.0
 TCP_TIMEOUT_S: Final = 3.0
@@ -647,60 +646,68 @@ def _data_dir(path: str) -> tuple[str, str]:
 # ---------------------------------------------------------------------- run
 
 
-def run_checks(
-    checks: Sequence[Check], *, simulated: bool = False, workers: int = MAX_WORKERS
-) -> PrecheckReport:
+def run_checks(checks: Sequence[Check], *, simulated: bool = False) -> PrecheckReport:
     """Run ``checks`` in parallel, each within its timeout; results in plan order.
 
     A failed optional check is reported as ``warn``; a check function's own
-    ``warn`` stays a warning.
+    ``warn`` stays a warning. Every check starts at once in its own daemon thread
+    (a run has a handful): a check that never returns (a serial driver that
+    blocks forever) fails at its timeout and its thread is abandoned, so it
+    neither holds the other checks nor keeps msw from exiting.
     """
-    started: dict[int, float] = {}
-
-    def call(i: int, check: Check) -> tuple[str, str, float]:
-        started[i] = time.monotonic()
-        try:
-            result, detail = check.run()
-        except Exception as exc:  # noqa: BLE001 - a check never stops the others
-            logger.debug("precheck %s raised", check.device, exc_info=True)
-            result, detail = FAIL, f"{type(exc).__name__}: {exc}"
-        return result, detail, time.monotonic() - started[i]
-
-    pool = ThreadPoolExecutor(
-        max_workers=max(1, min(workers, len(checks))),
-        thread_name_prefix="msw-precheck",
-    )
-    try:
-        futures = [pool.submit(call, i, c) for i, c in enumerate(checks)]
-        results = []
-        for i, (check, future) in enumerate(zip(checks, futures, strict=True)):
-            outcome = _wait(future, check.timeout, partial(started.get, i))
-            result, detail, seconds = outcome
-            if result == FAIL and not check.required:
-                result = WARN
-            results.append(
-                CheckResult(
-                    check.device, check.check, result, check.required, seconds, detail
-                )
+    runs = [_CheckRun(check) for check in checks]
+    for run in runs:
+        run.start()
+    results = []
+    for run in runs:
+        result, detail, seconds = run.wait()
+        if result == FAIL and not run.check.required:
+            result = WARN
+        results.append(
+            CheckResult(
+                run.check.device,
+                run.check.check,
+                result,
+                run.check.required,
+                seconds,
+                detail,
             )
-    finally:
-        # a check past its timeout keeps its thread; it is not waited for
-        pool.shutdown(wait=False, cancel_futures=True)
+        )
     return PrecheckReport(results, simulated=simulated)
 
 
-def _wait(
-    future: Any, timeout: float, start: Callable[[], float | None]
-) -> tuple[str, str, float]:
-    while True:
-        begun = start()
-        left = timeout if begun is None else timeout - (time.monotonic() - begun)
+class _CheckRun:
+    """One check in a daemon thread; its timeout counts from when it starts."""
+
+    def __init__(self, check: Check) -> None:
+        self.check = check
+        self._done = threading.Event()
+        self._begun = 0.0
+        self._outcome: tuple[str, str, float] | None = None
+        self.thread = threading.Thread(
+            target=self._run, name=f"msw-precheck-{check.device}", daemon=True
+        )
+
+    def start(self) -> None:
+        self._begun = time.monotonic()
+        self.thread.start()
+
+    def _run(self) -> None:
         try:
-            return future.result(timeout=max(left, 0.01))
-        except FutureTimeout:
-            begun = start()
-            if begun is not None and time.monotonic() - begun >= timeout:
-                return FAIL, f"no answer within {timeout:g} s", timeout
+            result, detail = self.check.run()
+        except Exception as exc:  # noqa: BLE001 - a check never stops the others
+            logger.debug("precheck %s raised", self.check.device, exc_info=True)
+            result, detail = FAIL, f"{type(exc).__name__}: {exc}"
+        self._outcome = (result, detail, time.monotonic() - self._begun)
+        self._done.set()
+
+    def wait(self) -> tuple[str, str, float]:
+        """The check's outcome, or a failure once it has run past its timeout."""
+        left = self.check.timeout - (time.monotonic() - self._begun)
+        if self._done.wait(max(left, 0.0)) and self._outcome is not None:
+            return self._outcome
+        timeout = self.check.timeout
+        return FAIL, f"no answer within {timeout:g} s", timeout
 
 
 def run_prechecks(plan: PrecheckPlan) -> PrecheckReport:

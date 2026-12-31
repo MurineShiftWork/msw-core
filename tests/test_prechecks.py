@@ -518,3 +518,46 @@ def test_a_substance_mismatch_is_an_optional_warning_row() -> None:
     assert (row.device, row.result, row.required) == ("port 1", pc.WARN, False)
     assert report.ok
     assert report.record()["checks"][0]["detail"].startswith("port 1: rewards")
+
+
+def test_a_check_that_never_returns_does_not_keep_msw_from_exiting() -> None:
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent(
+        """
+        import threading
+        from murineshiftwork.logic import prechecks as pc
+
+        def forever():
+            threading.Event().wait()
+
+        report = pc.run_checks(
+            [
+                pc.Check("bpod", "serial open", True, forever, 0.3),
+                pc.Check("data dir", "write", True, lambda: (pc.OK, ""), 1.0),
+            ]
+        )
+        print([(r.device, r.result, r.detail) for r in report.results])
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert done.returncode == 0, done.stderr
+    assert "('bpod', 'fail', 'no answer within 0.3 s')" in done.stdout
+    assert "('data dir', 'ok', '')" in done.stdout
+
+
+def test_hanging_checks_do_not_delay_the_others() -> None:
+    hang = threading.Event()
+    checks = [
+        pc.Check(f"h{i}", "x", True, lambda: (hang.wait(), (pc.OK, ""))[1], 0.3)
+        for i in range(12)
+    ]
+    started = time.monotonic()
+    report = pc.run_checks(checks)
+    hang.set()
+    assert time.monotonic() - started < 2.0
+    assert {r.result for r in report.results} == {pc.FAIL}
