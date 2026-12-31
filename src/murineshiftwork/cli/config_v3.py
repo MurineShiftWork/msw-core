@@ -309,6 +309,7 @@ def _resolution(
         RunV3Error,
         check_run_kw,
         check_set_types,
+        refuse_unmapped,
         task_settings_request,
     )
 
@@ -327,7 +328,10 @@ def _resolution(
         raise RunV3Error(f"{setup}/{subject}/{task}: {why.replace('tree', 'config')}")
     request = task_settings_request(bridge, combo, task_settings, files=config.files)
     check_set_types(bridge, task, request)
-    return bridge.resolution(combo, request=request)
+    resolution = bridge.resolution(combo, request=request)
+    # the -ts keys msw run refuses; a key set in the tree is shown, msw run names it
+    refuse_unmapped(bridge.table, task, resolution.run, level="run")
+    return resolution
 
 
 def run_config_show(

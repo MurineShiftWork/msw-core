@@ -26,6 +26,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+import yaml
+
 from murineshiftwork.logic.config import deep_merge
 from murineshiftwork.logic.errors import RunRefusedError
 
@@ -54,7 +56,8 @@ def parse_key_value_list(kv_list: list) -> dict:
     """Parse ['KEY=VALUE', ...] into a flat dict with type coercion (keys may be dotted).
 
     Values are Python literals (``1``, ``2.5``, ``[1, 2]``, ``True``); ``true``/``false``/
-    ``null`` in any case are accepted too, since config files spell them that way. Anything else
+    ``null`` in any case are accepted too, since config files spell them that way, and a YAML
+    flow list or mapping (``[top, side]``, as the shell leaves ``['top']``). Anything else
     stays a string.
     """
     result = {}
@@ -68,8 +71,23 @@ def parse_key_value_list(kv_list: list) -> dict:
         try:
             result[k] = ast.literal_eval(v)
         except (ValueError, SyntaxError):
-            result[k] = _WORD_VALUES.get(v.lower(), v)
+            result[k] = _flow_collection(v)
+            if result[k] is None:
+                result[k] = _WORD_VALUES.get(v.lower(), v)
     return result
+
+
+def _flow_collection(text: str) -> list | dict | None:
+    """``[top, side]`` or ``{a: 1}`` (the YAML flow form, as a shell passes
+    ``[top]`` with its quotes stripped) as a list or mapping; None for anything
+    else."""
+    if not (text.startswith("[") or text.startswith("{")):
+        return None
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    return value if isinstance(value, list | dict) else None
 
 
 def merge_task_modes(bundled: dict, overlay: dict) -> dict:
