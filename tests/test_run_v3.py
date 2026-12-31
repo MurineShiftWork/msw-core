@@ -976,3 +976,43 @@ def test_a_setup_check_knows_the_tasks_of_the_installed_packages(tmp_path) -> No
     groups, bound = config.setup_check("setup-a", host=host)
     assert groups == []
     assert bound.run.setup.name == "setup-a"
+
+
+def test_a_procedure_name_finds_the_task_that_runs_it() -> None:
+    table = AliasTable(
+        {
+            "tasks": {
+                "_cal_static": {"procedure": "calibrate_static"},
+                "_flush_a": {"procedure": "flush"},
+                "_flush_b": {"procedure": "flush"},
+                "t": {},
+            }
+        }
+    )
+    installed = {"_cal_static", "_flush_a", "_flush_b", "t"}
+    assert (
+        run_v3.task_of_procedure(table, "calibrate_static", installed) == "_cal_static"
+    )
+    assert run_v3.task_of_procedure(table, "flush", {"_flush_a", "t"}) == "_flush_a"
+    assert run_v3.task_of_procedure(table, "flush", installed) is None  # not chosen
+    assert run_v3.task_of_procedure(table, "calibrate_static", {"t"}) is None
+    assert run_v3.task_of_procedure(table, "t", installed) is None
+
+
+def test_minus_t_takes_a_procedure_name_and_a_task_name_wins(monkeypatch) -> None:
+    from murineshiftwork.cli import evaluate
+
+    table = AliasTable({"tasks": {"_cal_static": {"procedure": "calibrate_static"}}})
+    config = SimpleNamespace(bridge=SimpleNamespace(table=table))
+    monkeypatch.setattr(
+        evaluate, "list_available_tasks", lambda: ["_cal_static", "calibrate_static_x"]
+    )
+    args = {"task": "calibrate_static"}
+    evaluate._procedure_task(args, config)
+    assert args["task"] == "_cal_static"
+    args = {"task": "_cal_static"}
+    evaluate._procedure_task(args, config)
+    assert args["task"] == "_cal_static"
+    args = {"task": "unknown"}
+    evaluate._procedure_task(args, config)
+    assert args["task"] == "unknown"

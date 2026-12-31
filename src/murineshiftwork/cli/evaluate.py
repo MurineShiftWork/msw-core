@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -89,6 +90,21 @@ def _evaluate_log_level(args_dict=None):
     except ValueError:
         pass
     return args_dict
+
+
+def _procedure_task(args_dict: dict, config: Any) -> None:
+    """``-t`` naming a procedure as the config does (``calibrate_liquid_static``,
+    ``flush``) runs the package task of that procedure; a task's own name wins."""
+    from murineshiftwork.logic.run_v3 import task_of_procedure
+
+    requested = args_dict.get("task") or ""
+    available = list_available_tasks()
+    if not requested or requested in available:
+        return
+    task = task_of_procedure(config.bridge.table, requested, available)
+    if task is not None:
+        logging.info("-t %s: the procedure's task %s", requested, task)
+        args_dict["task"] = task
 
 
 def _evaluate_task(args_dict=None):
@@ -946,6 +962,7 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     args_dict["host_ip"] = get_host_ip()
     args_dict["original"] = args_dict.copy()
     args_dict = _evaluate_log_level(args_dict=args_dict)
+    _procedure_task(args_dict, config)
     args_dict = _evaluate_task(args_dict=args_dict)
     args_dict = _evaluate_metadata(args_dict=args_dict)
     # the namespace the setup (or its machine) names: -s is the subject's key, its

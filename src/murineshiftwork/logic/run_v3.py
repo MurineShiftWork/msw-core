@@ -744,6 +744,14 @@ CORE_SETTINGS: Final = ("barcode", "cameras", "sound", "hooks", "calibration_pol
 """Settings keys core owns; a ``-ts`` key starting with one is a schema 3 path."""
 
 
+def task_of_procedure(table: Any, name: str, installed: Collection[str]) -> str | None:
+    """The installed package task that runs the procedure ``name`` (its name in
+    the config, ``calibrate_liquid_static``), or None when ``name`` names no
+    procedure. A procedure several installed tasks run is not chosen among."""
+    tasks = [t for t in table.tasks() if table.procedure(t) == name and t in installed]
+    return tasks[0] if len(tasks) == 1 else None
+
+
 def split_task_settings(
     table: Any, task: str, items: Sequence[str]
 ) -> tuple[list[str], list[str]]:
