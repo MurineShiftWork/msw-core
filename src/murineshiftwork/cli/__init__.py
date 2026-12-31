@@ -210,17 +210,43 @@ def _named(table: dict[str, frozenset[str] | None], args_dict: dict) -> bool:
     return subs is None or sub in subs
 
 
+#: commands that read a config only when one is given (installed packages else)
+_TREE_OPTIONAL: dict[str, frozenset[str] | None] = {
+    "tasks": frozenset({"list", "modes"}),
+}
+
+
 def _config_dir(args_dict: dict) -> str:
-    """The config dir a command points at: ``-cd`` (``init``: the tree it names), else
-    the host file's ``paths.config``, else the v2 lookup (``MSW_CONFIG_DIR``, the v2
-    machine config), so a v2 rig is told to migrate."""
+    """The config dir a command uses: ``-cd`` (``init``: the tree it names), else
+    the host file's ``paths.config``. Only a command that needs a tree and is given
+    neither, nor ``-f`` files, falls back to the v2 lookup (``MSW_CONFIG_DIR``, the
+    v2 machine config), so a v2 rig is told to migrate; a tree the command does not
+    use is never checked."""
     from murineshiftwork.logic.config_source import host_config_dir
     from murineshiftwork.logic.machine_config import resolve_config_dir
 
     given = str(args_dict.get("config_dir") or "")
     if given or args_dict.get("command") == "init":
         return given
-    return host_config_dir() or resolve_config_dir(cli_override="")
+    host = host_config_dir()
+    if host or args_dict.get("files") or _named(_TREE_OPTIONAL, args_dict):
+        return host
+    return resolve_config_dir(cli_override="")
+
+
+def _bundle_only(args_dict: dict) -> bool:
+    """Whether the command's config is one bundle (``-f`` alone, no ``-cd``)."""
+    from pathlib import Path
+
+    from murineshiftwork.logic.config_source import _document_kind
+
+    files = list(args_dict.get("files") or [])
+    return (
+        len(files) == 1
+        and not args_dict.get("config_dir")
+        and Path(files[0]).is_file()
+        and _document_kind(Path(files[0])) == "bundle"
+    )
 
 
 def _check_config_tree(args_dict: dict) -> None:
@@ -239,6 +265,8 @@ def _check_config_tree(args_dict: dict) -> None:
     v2_only = _named(_V2_ONLY, args_dict)
     if not schema3 and not v2_only:
         return
+    if schema3 and _bundle_only(args_dict):
+        return  # a bundle is the whole config: no tree is read
     config_dir = _config_dir(args_dict)
     if config_dir and is_v2_tree(config_dir):
         raise V2TreeError(config_dir)

@@ -121,6 +121,48 @@ def test_the_host_files_config_dir_is_checked(
     assert message.endswith(f"{V2} ({v2_tree})")
 
 
+def _host_naming(tmp_path: Path, tree: Path, monkeypatch) -> None:
+    host = tmp_path / "host.yaml"
+    host.write_text(
+        f"schema_version: 3\nmachine: rig-a\npaths:\n  config: {tree}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MSW_MACHINE_CONFIG", str(host))
+
+
+def test_a_bundle_run_reads_no_tree(tree, v2_tree, monkeypatch, tmp_path) -> None:
+    from murineshiftwork.cli import _check_config_tree
+
+    bundle = tmp_path / "run.bundle.yaml"
+    bundle.write_text("bundle_version: 1\n", encoding="utf-8")
+    _host_naming(tmp_path, v2_tree, monkeypatch)
+    monkeypatch.setenv("MSW_CONFIG_DIR", str(v2_tree))
+    _check_config_tree({"command": "run", "files": [str(bundle)], "config_dir": ""})
+
+
+def test_a_run_from_files_does_not_read_the_v2_lookup(
+    tree, v2_tree, monkeypatch, tmp_path
+) -> None:
+    from murineshiftwork.cli import _check_config_tree
+
+    monkeypatch.setenv("MSW_CONFIG_DIR", str(v2_tree))
+    _check_config_tree({"command": "run", "files": ["run.yaml"], "config_dir": ""})
+    # the tree an -f run is laid over is checked
+    _host_naming(tmp_path, v2_tree, monkeypatch)
+    with pytest.raises(Exception, match=V2):
+        _check_config_tree({"command": "run", "files": ["run.yaml"], "config_dir": ""})
+
+
+def test_package_listings_ignore_the_v2_lookup(tree, v2_tree, monkeypatch) -> None:
+    from murineshiftwork.cli import _check_config_tree
+
+    monkeypatch.setenv("MSW_CONFIG_DIR", str(v2_tree))
+    _check_config_tree({"command": "tasks", "subcommand": "list", "config_dir": ""})
+    _check_config_tree({"command": "tasks", "subcommand": "modes", "config_dir": ""})
+    with pytest.raises(Exception, match=V2):
+        _check_config_tree({"command": "setup", "subcommand": "list"})
+
+
 def test_the_migrate_tools_take_a_v2_tree(v2_tree, monkeypatch) -> None:
     from murineshiftwork.cli import _check_config_tree
 
