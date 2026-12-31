@@ -353,3 +353,42 @@ def test_show_names_the_namespace_and_where(tree: Path, capsys) -> None:
     line = next(x for x in out.splitlines() if x.startswith("namespace "))
     assert line.startswith("namespace msw@4.4: 'msw' [machine machines/rig-a.yaml:")
     assert "builtin:msw, sha256 " in line
+
+
+@pytest.mark.parametrize(
+    ("subject", "mode", "wrong"),
+    [
+        ("s001", "probe", "mode 'probe' (bundle: None)"),
+        ("", None, "subject None (bundle: 's001')"),
+        ("s002", None, "subject 's002' (bundle: 's001')"),
+    ],
+)
+def test_a_bundle_runs_only_the_run_it_was_made_for(
+    tree: Path, tmp_path: Path, subject: str, mode: str | None, wrong: str
+) -> None:
+    from murineshiftwork.config.host import load_host_file
+
+    from murineshiftwork.logic.config_source import config_source
+    from murineshiftwork.logic.run_v3 import RunV3Error, V3Config
+
+    out = _bundle(tree, tmp_path)
+    host = tmp_path / "host.yaml"
+    host.write_text("schema_version: 3\nmachine: rig-a\n", encoding="utf-8")
+    config = V3Config.from_source(config_source("", [str(out)]))
+    with pytest.raises(RunV3Error) as info:
+        config.prepare(
+            "setup-a", subject, "task-a", mode, host=load_host_file(host), simulate=True
+        )
+    assert str(info.value) == (
+        f"the bundle was made for another run: {wrong}; make a bundle for this run "
+        "(msw config bundle)"
+    )
+
+
+def test_a_bundle_names_each_part_that_differs() -> None:
+    from murineshiftwork.logic.bundle import BundleError, check_run
+
+    made = {"setup": "setup-a", "task": "task-a", "subject": "s001"}
+    check_run(made, {**made, "mode": None})
+    with pytest.raises(BundleError, match="setup 'setup-b' .*task 'task-b'"):
+        check_run(made, {**made, "setup": "setup-b", "task": "task-b"})
