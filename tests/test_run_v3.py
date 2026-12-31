@@ -388,6 +388,104 @@ def test_a_ts_set_naming_a_level_is_refused() -> None:
         run_v3.task_settings_request(_bridge(), combo, ["setup:barcode.bits=20"])
 
 
+def _table_with_nested_barcode() -> AliasTable:
+    tasks: dict[str, Any] = dict(_TABLE["tasks"])  # type: ignore[call-overload]
+    tasks["t"] = {
+        "moved": ["n_max_trials", "stop.max_trials.value"],
+        "keys": {
+            "barcode.bit_duration_ms": {
+                "status": "renamed",
+                "to": "settings.barcode.bit_duration_s",
+                "convert": "ms_to_s",
+            }
+        },
+    }
+    return AliasTable({**_TABLE, "tasks": tasks})
+
+
+def test_a_v2_key_under_a_core_prefix_converts_as_its_flat_form() -> None:
+    bridge = _bridge()
+    bridge.table = _table_with_nested_barcode()
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    request = run_v3.task_settings_request(
+        bridge, combo, ["barcode.bit_duration_ms=40"]
+    )
+    assert request.overrides == {"barcode": {"bit_duration_s": 0.04}}
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ("barcode.nonexistent=1", "barcode.nonexistent: not a settings key; nearest"),
+        ("cameras.foo=1", "cameras.foo: not a settings key"),
+        ("sound.reward.amplitde=0.5", "nearest: sound.<name>.amplitude"),
+        ("barcode.bits.x=1", "barcode.bits.x: not a settings key"),
+    ],
+)
+def test_an_unknown_core_settings_key_is_refused_in_one_line(
+    item: str, message: str
+) -> None:
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    with pytest.raises(run_v3.RunV3Error, match="-ts refused: ") as info:
+        run_v3.task_settings_request(_bridge(), combo, [item])
+    assert message in str(info.value)
+    assert "\n" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "item",
+    ["sound.reward.amplitude=0.5", "hooks.h.anything=1", "cameras.record.video=true"],
+)
+def test_known_core_settings_keys_pass(item: str) -> None:
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    run_v3.task_settings_request(_bridge(), combo, [item])
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ("cameras.record.cameras=top", "settings.cameras.record.cameras: Input should"),
+        ("barcode.bits=-1", "settings.barcode.bits: Input should be greater than 0"),
+        ("barcode_bit_duration_ms=-1", "settings.barcode.bit_duration_s"),
+    ],
+)
+def test_a_settings_value_the_rules_refuse_is_one_line(item: str, message: str) -> None:
+    combo = {"setup": "s", "subject": "_test_x", "task": "t", "mode": None}
+    with pytest.raises(run_v3.RunV3Error, match="-ts refused: ") as info:
+        run_v3.task_settings_request(_bridge(), combo, [item])
+    assert message in str(info.value)
+    assert "\n" not in str(info.value)
+
+
+def test_a_camera_list_takes_the_flow_form_the_shell_leaves() -> None:
+    from murineshiftwork.logic.task_settings import parse_key_value_list
+
+    assert parse_key_value_list(["record_cameras=[top, side]"]) == {
+        "record_cameras": ["top", "side"]
+    }
+    assert parse_key_value_list(["x=['top']", "y=[1, 2]", "z=[oops"]) == {
+        "x": ["top"],
+        "y": [1, 2],
+        "z": "[oops",
+    }
+
+
+def test_unmapped_settings_can_be_limited_to_the_run_level() -> None:
+    from murineshiftwork.config.run import Source
+
+    from murineshiftwork.logic.run_v3 import unmapped_settings
+
+    run = _run_with(
+        {"tasks": {"t": {"typo_tree": 1, "typo_ts": 2}}},
+        {
+            "/settings/tasks/t/typo_tree": Source(level="setup", origin="s.yaml"),
+            "/settings/tasks/t/typo_ts": Source(level="run", origin="cli:--set"),
+        },
+    )
+    lines = unmapped_settings(AliasTable(_TABLE), "t", run, level="run")
+    assert len(lines) == 1 and "typo_ts" in lines[0]
+
+
 def test_the_session_records_where_its_data_went() -> None:
     from types import SimpleNamespace
 

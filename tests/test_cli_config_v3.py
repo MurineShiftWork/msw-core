@@ -181,6 +181,19 @@ def test_show_names_the_level_file_and_line_of_each_value(tree: Path, capsys) ->
     assert "run_id" not in values
 
 
+def test_show_refuses_the_ts_keys_a_run_refuses(tree: Path, caplog) -> None:
+    argv = ["config", "show", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a"]
+    with caplog.at_level(logging.ERROR):
+        assert _exit([*argv, "-s", "s001", "-ts", "rewrad=4"]) == 1
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "settings.tasks.task-a.rewrad (cli:--set)" in record.getMessage()
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        assert _exit([*argv, "-s", "s001", "-ts", "barcode.nonexistent=1"]) == 1
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "barcode.nonexistent: not a settings key" in record.getMessage()
+
+
 def test_show_without_a_task_is_the_setups_check_run(tree: Path, capsys) -> None:
     run_cli(["config", "show", "-cd", str(tree), "--setup", "setup-a", "--key", "uses"])
     out = capsys.readouterr().out.splitlines()

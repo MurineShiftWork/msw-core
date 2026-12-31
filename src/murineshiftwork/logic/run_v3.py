@@ -459,7 +459,7 @@ class V3Config:
             {"subject": run.subject.name if run.subject is not None else None},
             ("subject",),
         )
-        _refuse_unmapped(self.bridge.table, task, run)
+        refuse_unmapped(self.bridge.table, task, run)
         # subject state and valve calibrations alike
         state_write, state_from = state_write_target(
             has_tree=self.root is not None,
@@ -666,7 +666,9 @@ def _host_paths(bound: Any, root: Path | None) -> dict[str, str]:
     return paths
 
 
-def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
+def unmapped_settings(
+    table: Any, task: str, run: Any, *, level: str | None = None
+) -> list[str]:
     """The run's settings of ``task`` (``settings.tasks.<task>``, or its procedure's
     ``settings.procedures.<p>``) that the alias table cannot carry to the v2 task
     (for a procedure: to any task of the procedure).
@@ -674,7 +676,8 @@ def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
     The task reads v2 keys only, so such a value would be recorded in ``run.json``
     as in force while the task never sees it (a typo, or a key the table does not
     know yet). Each line names the key, where it was set, and the nearest key the
-    table does map.
+    table does map. ``level`` limits it to the values set at that level (``run``:
+    the ``-ts`` values).
     """
     from murineshiftwork.config.frozen import thaw
 
@@ -710,12 +713,19 @@ def unmapped_settings(table: Any, task: str, run: Any) -> list[str]:
             reached(table, t, dotted, reach) for t, reach in reaches.items()
         ):
             continue
+        if level is not None and _level(run.provenance, dotted) != level:
+            continue
         rest = dotted.removeprefix(scope + ".")
         out.append(
             f"settings.{dotted} ({_where(run.provenance, dotted)}): "
             f"{task} has no such setting{_nearest(rest, known)}"
         )
     return out
+
+
+def _level(provenance: Mapping[str, Any], dotted: str) -> str | None:
+    source = provenance.get("/settings/" + dotted.replace(".", "/"))
+    return None if source is None else source.level
 
 
 def _where(provenance: Mapping[str, Any], dotted: str) -> str:
@@ -726,12 +736,22 @@ def _where(provenance: Mapping[str, Any], dotted: str) -> str:
     return f"{origin}:{source.line}" if source.line else str(origin)
 
 
-def _refuse_unmapped(table: Any, task: str, run: Any) -> None:
-    problems = unmapped_settings(table, task, run)
+def refuse_unmapped(
+    table: Any, task: str, run: Any, *, level: str | None = None
+) -> None:
+    """Refuse the run's settings the task would not see (:func:`unmapped_settings`).
+
+    Raises:
+        RunV3Error: one line naming each, where it was set and the nearest key.
+    """
+    problems = unmapped_settings(table, task, run, level=level)
     if problems:
         raise RunV3Error(
             "settings refused (the task would not see them): " + "; ".join(problems)
         )
+
+
+_refuse_unmapped = refuse_unmapped
 
 
 CORE_SETTINGS: Final = ("barcode", "cameras", "sound", "hooks", "calibration_policy")
@@ -743,9 +763,11 @@ def split_task_settings(
 ) -> tuple[list[str], list[str]]:
     """``-ts`` strings as ``(v2 keys, schema 3 paths)``.
 
-    A key starting with a core settings key, ``tasks`` or ``procedures`` is a
-    schema 3 path; a key the alias table names for ``task`` (or a parent of it) is
-    a v2 key; any other key is the task's own schema 3 key.
+    A key the alias table names exactly for ``task`` is a v2 key, also under a core
+    settings key (``barcode.bit_duration_ms``); else a key starting with a core
+    settings key, ``tasks`` or ``procedures`` is a schema 3 path; a key the alias
+    table names a parent of is a v2 key; any other key is the task's own schema 3
+    key.
     """
     v2: list[str] = []
     schema3: list[str] = []
@@ -753,7 +775,9 @@ def split_task_settings(
         item = _without_settings_root(item)
         key = item.strip().strip("'\"").partition("=")[0].strip()
         first = key.split(".", 1)[0]
-        if first in (*CORE_SETTINGS, "tasks", "procedures"):
+        if key and table.lookup(task, key) is not None:
+            v2.append(item)
+        elif first in (*CORE_SETTINGS, "tasks", "procedures"):
             schema3.append(item)
         elif table.lookup_prefix(task, key) is not None:
             v2.append(item)
@@ -805,20 +829,139 @@ def task_settings_request(
 
     Raises:
         RunV3Error: a v2 key the table derives at bind, dropped, or overlapping
-            another (:func:`run_overrides`).
+            another (:func:`run_overrides`); a core settings path that is no
+            settings key (:func:`check_core_sets`), or a value the settings rules
+            refuse, in one line.
         ConfigError: a malformed schema 3 string, or one naming a level.
     """
     from murineshiftwork.config.frozen import thaw
+    from pydantic import ValidationError
 
     task = combo["task"]
     v2, schema3 = split_task_settings(bridge.table, task, items)
     overrides = run_overrides(bridge.table, task, v2)
-    request = bridge.request(combo, overrides=overrides, files=files)
-    data = thaw(request.with_sets(schema3).model_dump())
+    check_core_sets(bridge.table, task, schema3)
+    try:
+        request = bridge.request(combo, overrides=overrides, files=files)
+        data = thaw(request.with_sets(schema3).model_dump())
+    except ValidationError as exc:
+        raise RunV3Error("-ts refused: " + _validation_line(exc)) from exc
     data["sets"] = [str(i) for i in items]
     if state_basis is not None:
         data["state_basis"] = state_basis
     return type(request).model_validate(data)
+
+
+def _validation_line(exc: Any) -> str:
+    """A settings ``ValidationError`` as one line: ``settings.<path>: <message>``."""
+    out = []
+    for e in exc.errors():
+        path = ".".join(map(str, e["loc"][1:]))  # below the request's overrides
+        msg = str(e["msg"]).removeprefix("Value error, ")
+        out.append(f"settings.{path}: {msg}" if path else msg)
+    return "; ".join(out)
+
+
+def _set_key(item: str) -> str:
+    return item.strip().strip("'\"").partition("=")[0].strip()
+
+
+def _model_of(annotation: Any) -> Any:
+    """The model class or ``dict`` value type an (optional) field annotation holds:
+    ``("model", cls)``, ``("dict", value type)``, or ``("leaf", None)``."""
+    import typing
+
+    from pydantic import BaseModel
+
+    args = typing.get_args(annotation)
+    origin = typing.get_origin(annotation)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "model", annotation
+    if origin is dict:
+        return "dict", args[1] if len(args) == 2 else Any
+    for arg in args:  # Optional[X] / X | None
+        kind, inner = _model_of(arg)
+        if kind != "leaf":
+            return kind, inner
+    return "leaf", None
+
+
+def _settings_key_known(path: Sequence[str]) -> bool:
+    """Whether ``path`` (below ``settings``) is a key of the settings model: a
+    mapping of named entries (``sound.<cue>``) takes any name, a block that allows
+    extra keys (a hook's) takes any key below it."""
+    from typing import Any as _Any
+
+    from murineshiftwork.config.settings import SettingsEnvelope
+
+    kind, node = "model", SettingsEnvelope
+    for part in path:
+        if kind == "model":
+            if node.model_config.get("extra") == "allow":
+                return True
+            field_info = node.model_fields.get(part)
+            if field_info is None:
+                return False
+            kind, node = _model_of(field_info.annotation)
+        elif kind == "dict":
+            if node is _Any:
+                return True
+            kind, node = _model_of(node)
+        else:
+            return False  # a key below a value
+    return True
+
+
+def _settings_paths(kind: str = "model", node: Any = None, prefix: str = "") -> list:
+    """Every dotted key of the core settings model (``sound.<cue>.amplitude``), for
+    the nearest-key hint."""
+    from murineshiftwork.config.settings import SettingsEnvelope
+
+    if node is None:
+        node = SettingsEnvelope
+    out: list[str] = []
+    if kind == "model":
+        for name, info in node.model_fields.items():
+            if not prefix and name not in CORE_SETTINGS:
+                continue
+            path = f"{prefix}{name}"
+            out.append(path)
+            sub_kind, sub = _model_of(info.annotation)
+            if sub_kind != "leaf":
+                out += _settings_paths(sub_kind, sub, path + ".")
+    elif kind == "dict" and node is not Any:
+        sub_kind, sub = _model_of(node)
+        if sub_kind != "leaf":
+            out += _settings_paths(sub_kind, sub, prefix + "<name>.")
+    return out
+
+
+def check_core_sets(table: Any, task: str, schema3: Sequence[str]) -> None:
+    """Refuse a ``-ts`` path under a core settings key (``barcode``, ``cameras``,
+    ``sound``, ...) that is not a key of the settings model, in one line with the
+    nearest settings key or v2 key of ``task``.
+
+    Raises:
+        RunV3Error: ``-ts refused: barcode.x: not a settings key; nearest: ...``.
+    """
+    unknown = []
+    for item in schema3:
+        key = _set_key(item)
+        parts = key.split(".")
+        if parts[0] in CORE_SETTINGS and not _settings_key_known(parts):
+            unknown.append(key)
+    if not unknown:
+        return
+    known = sorted(
+        {
+            *_settings_paths(),
+            *(k for k, a in table.entries(task).items() if a.status != "dropped"),
+        }
+    )
+    raise RunV3Error(
+        "-ts refused: "
+        + "; ".join(f"{k}: not a settings key{_nearest(k, known)}" for k in unknown)
+    )
 
 
 def run_overrides(table: Any, task: str, items: Sequence[str]) -> dict[str, Any]:
