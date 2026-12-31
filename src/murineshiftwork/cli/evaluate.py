@@ -748,11 +748,11 @@ def _resolve_host_session(args_dict: dict, *, schema3: bool = False) -> None:
                 args_dict,
                 session_type,
                 url,
-                "no URL: pass it as openephys:HOST, or set services.openephys.url "
-                "in the host file (or --host-set)"
+                "no URL: set services.openephys.url in the host file (or "
+                "--host-set services.openephys.url=URL)"
                 if v3
-                else "no URL: pass it as openephys:HOST or set open_ephys_url in the "
-                "setup YAML or the machine config",
+                else "no URL: set open_ephys_url in the setup YAML or the machine "
+                "config",
             )
             return
 

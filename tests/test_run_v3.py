@@ -161,6 +161,63 @@ def test_a_removed_run_flag_names_what_replaces_it(
 
 
 @pytest.mark.parametrize(
+    ("argv", "flag"),
+    [
+        (["-bCOM9"], "-b"),
+        (["-pCOM9"], "-p"),
+        (["-mfoo=bar"], "-m"),
+        (["-cttask.yaml"], "-ct"),
+        (["-cccams.yaml"], "-cc"),
+        (["--port-bpod=COM9"], "--port-bpod"),
+    ],
+)
+def test_a_removed_flag_glued_to_its_value_names_what_replaces_it(
+    argv: list[str], flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from murineshiftwork.cli import run_cli
+
+    with pytest.raises(SystemExit) as stop:
+        run_cli(["run", "-t", "task-a", "--setup", "s", *argv])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err.strip()
+    assert err.startswith(f"msw run: {flag} was removed; ")
+    assert len(err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "argv", [["--host", "openephys:oe.example"], ["--host=openephys:oe.example"]]
+)
+def test_an_address_in_host_exits_2_in_one_line_without_the_banner(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from murineshiftwork.cli import run_cli
+
+    with pytest.raises(SystemExit) as stop:
+        run_cli(["run", "-t", "task-a", "--setup", "s", *argv])
+    assert stop.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""  # no banner
+    assert captured.err.strip() == (
+        "msw run: --host TYPE:URL was removed; give --host openephys and "
+        "services.openephys.url in the host file (or --host-set "
+        "services.openephys.url=URL)"
+    )
+
+
+def test_the_action_refuses_a_glued_port_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from murineshiftwork.cli import run_cli
+
+    with pytest.raises(SystemExit) as stop:
+        run_cli(["action", "--setup", "s", "-bCOM9", "bpod", "valve_pulse"])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err.strip()
+    assert err.startswith("msw action: -b was removed; ")
+    assert len(err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
     ("value", "message"),
     [
         ("services.labwatch.token=abc", "secrets are never given on the command line"),

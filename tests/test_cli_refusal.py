@@ -122,7 +122,7 @@ def test_a_host_that_cannot_attach_refuses_in_one_line():
     from murineshiftwork.cli.evaluate import _host_unavailable
 
     with pytest.raises(RuntimeError) as err:
-        _host_unavailable({}, "openephys", "", "no URL: pass it as openephys:HOST")
+        _host_unavailable({}, "openephys", "", "no URL: set services.openephys.url")
     assert _expected_failure({"command": "run"}, err.value) == "refused"
     assert "\n" not in str(err.value)
     assert str(err.value).startswith("--host openephys could not attach: no URL")
