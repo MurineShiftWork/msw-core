@@ -1294,10 +1294,18 @@ def subject_of_run(config: V3Config, name: str, namespace: Any) -> Any:
     Raises:
         UnknownNameError: no subject answers to ``name`` (names the nearest), or
             two do.
+        RunV3Error: a subject's identity does not build a folder name under the
+            namespace (a field the namespace refuses), in one line naming it.
     """
-    from murineshiftwork.config import find_subject
+    from murineshiftwork.config import ConfigError, find_subject
 
-    match = find_subject(config.bridge.document.subjects, name, namespace)
+    subjects = config.bridge.document.subjects
+    try:
+        match = find_subject(subjects, name, namespace)
+    except ConfigError:
+        raise
+    except ValueError as exc:
+        raise RunV3Error(_bad_identity(subjects, namespace, exc)) from exc
     if match.kind != "key":
         print(f"{name} is subject {match.key} ({match.kind}); folder {match.folder}")
     return match
@@ -1311,6 +1319,19 @@ def subject_ids(config: V3Config, key: str, namespace: Any) -> dict[str, str]:
         return {}
     identity = config.bridge.document.subjects[key].identity
     return namespace.subject_ids(key, identity.fields())
+
+
+def _bad_identity(subjects: Mapping[str, Any], namespace: Any, exc: Exception) -> str:
+    """The refusal of a subject lookup that failed building a folder name: the
+    subject whose identity the namespace refuses, and why."""
+    from murineshiftwork.config.models import subject_dir_of
+
+    for key, subject in subjects.items():
+        try:
+            subject_dir_of(key, subject.identity, namespace)
+        except ValueError as found:
+            return f"subject {key}: {found}; fix its identity"
+    return f"subject lookup: {exc}"
 
 
 def namespace_of_run(run: Any) -> Any:

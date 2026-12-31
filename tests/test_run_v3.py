@@ -1016,3 +1016,22 @@ def test_minus_t_takes_a_procedure_name_and_a_task_name_wins(monkeypatch) -> Non
     args = {"task": "unknown"}
     evaluate._procedure_task(args, config)
     assert args["task"] == "unknown"
+
+
+def test_a_subject_identity_the_namespace_refuses_is_one_line() -> None:
+    from murineshiftwork.config.models import Identity
+    from murineshiftwork.namespace.in_use import builtin_namespace
+
+    namespace = builtin_namespace("msw")
+    subjects = {
+        "s001": SimpleNamespace(identity=Identity(animal_id="m1", tag_id="t1")),
+        "s002": SimpleNamespace(identity=Identity(animal_id="m1", tag_id="..")),
+    }
+    config = SimpleNamespace(
+        bridge=SimpleNamespace(document=SimpleNamespace(subjects=subjects))
+    )
+    with pytest.raises(run_v3.RunV3Error) as info:
+        run_v3.subject_of_run(config, "s002", namespace)
+    message = str(info.value)
+    assert message.startswith("subject s002: tag_id '..' does not match")
+    assert message.endswith("fix its identity") and "\n" not in message
