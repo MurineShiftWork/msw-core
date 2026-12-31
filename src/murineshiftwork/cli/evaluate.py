@@ -1038,6 +1038,10 @@ def evaluate_args_v3(args_dict: dict) -> dict:
     patched["valve_s_for_ul"] = valve_s_for_ul
     _resolve_camera_failure(args_dict, prepared.setup)
     _resolve_record_cameras(args_dict, patched)
+    # a simulated run contacts no service (no push) unless the operator opts in
+    prepared.reach_services = not args_dict.get("simulate") or bool(
+        args_dict.get("push")
+    )
     # every device and service the run needs, before a host session is attached
     prepared.prechecks = run_prechecks_v3(args_dict, prepared, patched)
     _resolve_host_session(args_dict, schema3=True)
@@ -1079,6 +1083,7 @@ def run_prechecks_v3(args_dict: dict, prepared, patched: dict):
         attach=attach,
         data_dir=args_dict.get("out_path") or "",
         simulate=simulate,
+        reach_services=not simulate or bool(args_dict.get("push")),
     )
     report = pc.run_prechecks(plan)
     pc.print_table(report)

@@ -29,7 +29,8 @@ class HookContext:
     """The running hook's own settings; set before each hook is called."""
     simulate: bool = False
     """The run is simulated (``--simulate``): no real device was used. Hooks still
-    run; one that reports the session elsewhere marks it as simulated."""
+    run, but get no ``services`` unless the operator passed ``--push``; one that
+    reports the session elsewhere then marks it as simulated."""
 
     def enter(self, hook: Any) -> None:
         """Make ``hook_settings`` the settings of ``hook``."""

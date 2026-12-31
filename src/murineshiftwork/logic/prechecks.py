@@ -39,10 +39,12 @@ checks for a setup without starting a run, and ``msw doctor`` runs it for a setu
 - **Secrets**: each secret the run uses, with where it was found. Bind already
   refuses a run with a missing secret; the rows name the source.
 
-**Simulated runs.** A simulated device, sound device, camera or host attach passes as
-``simulated`` and is not touched: no port, sound device or agent is opened. The
-data dir, the services a simulated run still reaches (a hook's push) and the secrets
-are checked as for a real run.
+**Simulated runs.** A simulated device, sound device, camera, host attach or
+service passes as ``simulated`` and is not touched: no port, sound device, agent or
+service is opened or asked (no Open Ephys status, no LabWatch connect), and the
+run's hooks get no service, so nothing is pushed. ``--push`` opts a simulated run
+into its services (other than Open Ephys): they are checked and the hooks reach
+them. The data dir and the secrets are checked as for a real run.
 
 **Running.** Checks run in a bounded thread pool (:data:`MAX_WORKERS`); each has its
 own timeout, and a check that does not answer in time fails with ``no answer
@@ -200,6 +202,8 @@ class PrecheckPlan:
             ``None`` a hardware check (an Open Ephys service is then required).
         data_dir: the run's data dir; empty for none.
         simulate: a simulated run.
+        reach_services: a simulated run's services (LabWatch ...) are checked, as
+            its hooks reach them (``--push``); otherwise listed as not contacted.
     """
 
     bound: Any
@@ -210,6 +214,7 @@ class PrecheckPlan:
     attach: bool | None = None
     data_dir: str = ""
     simulate: bool = False
+    reach_services: bool = True
 
 
 def sound_device(settings: Mapping[str, Any], bound: Any = None) -> str | None:
@@ -261,7 +266,12 @@ def plan_checks(plan: PrecheckPlan) -> list[Check]:
     if plan.sound_device is not None:
         checks.append(_sound_check(plan.sound_device, plan.simulate))
     checks += _camera_checks(plan)
-    checks += _service_checks(bound.services, plan.attach, plan.simulate)
+    checks += _service_checks(
+        bound.services,
+        plan.attach,
+        plan.simulate,
+        reach=plan.reach_services or not plan.simulate,
+    )
     if plan.data_dir:
         checks.append(
             Check(
@@ -390,7 +400,11 @@ def _camera_checks(plan: PrecheckPlan) -> list[Check]:
 
 
 def _service_checks(
-    services: Mapping[str, Any], attach: bool | None, simulate: bool
+    services: Mapping[str, Any],
+    attach: bool | None,
+    simulate: bool,
+    *,
+    reach: bool = True,
 ) -> list[Check]:
     checks = []
     for name, block in sorted(services.items()):
@@ -399,9 +413,11 @@ def _service_checks(
         url = str(block.get("url") or "")
         if name == OPEN_EPHYS:
             required = attach is None or attach
-            if simulate and attach:
+            if simulate:
+                # a simulated run never attaches and never asks for the status
+                what = "attach" if attach else "GET /api/status"
                 checks.append(
-                    Check(name, "attach", True, _fixed(SIMULATED, "not attached"), 1)
+                    Check(name, what, required, _fixed(SIMULATED, "not contacted"), 1)
                 )
                 continue
             if not url:
@@ -426,6 +442,17 @@ def _service_checks(
             )
             continue
         if not url:
+            continue
+        if not reach:
+            checks.append(
+                Check(
+                    name,
+                    "tcp connect",
+                    False,
+                    _fixed(SIMULATED, "not contacted (--push reaches it)"),
+                    1,
+                )
+            )
             continue
         checks.append(
             Check(

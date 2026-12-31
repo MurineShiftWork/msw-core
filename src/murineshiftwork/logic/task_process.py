@@ -341,6 +341,18 @@ def mark_operator_stop() -> None:
     _operator_stopped = True
 
 
+def hook_services(prepared: Any) -> dict:
+    """The services a schema 3 run's hooks get: the bound machine's, except in a
+    simulated run without ``--push`` (``PreparedRun.reach_services``), which hands
+    them none, so no hook pushes the session anywhere."""
+    if prepared is None:
+        return {}
+    if not getattr(prepared, "reach_services", True):
+        logging.info("simulated run: hooks get no services (--push reaches them)")
+        return {}
+    return dict(prepared.bound.services)
+
+
 class TaskProcess:
     """Manages one session: paths, bpod connection, task thread lifecycle.
 
@@ -578,7 +590,7 @@ class TaskProcess:
             task_settings=_task_settings,
             session_paths=self.session_paths,
             execution_config=_execution_config,
-            services=dict(_v3.bound.services) if _v3 is not None else {},
+            services=hook_services(_v3),
             hooks_settings=(
                 {h["path"]: h["settings"] for h in _v3.hooks.values()}
                 if _v3 is not None

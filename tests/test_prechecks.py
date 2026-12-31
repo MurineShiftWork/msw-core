@@ -3,6 +3,7 @@ check against local stand-ins (a closed localhost port, a tiny HTTP server, a pt
 
 from __future__ import annotations
 
+import dataclasses
 import http.server
 import json
 import os
@@ -228,9 +229,37 @@ def test_open_ephys_is_required_when_the_run_attaches(server) -> None:
     assert result == pc.OK and detail.endswith("answers, mode IDLE")
     (check,) = pc._service_checks({"openephys": {"url": closed}}, False, False)
     assert pc.run_checks([check]).results[0].result == pc.WARN
-    # a simulated run does not attach
-    (check,) = pc._service_checks({"openephys": {"url": closed}}, True, True)
-    assert check.run() == (pc.SIMULATED, "not attached")
+    # a simulated run neither attaches nor asks for the status
+    for attach in (True, False, None):
+        (check,) = pc._service_checks({"openephys": {"url": closed}}, attach, True)
+        assert check.run() == (pc.SIMULATED, "not contacted")
+
+
+def test_a_simulated_run_contacts_a_service_only_with_push(monkeypatch) -> None:
+    def contacted(url: str) -> tuple[str, str]:
+        raise AssertionError("contacted in a simulated run")
+
+    monkeypatch.setattr(pc, "_tcp_connect", contacted)
+    monkeypatch.setattr(pc, "_open_ephys", contacted)
+    services = {"labwatch": {"url": "http://127.0.0.1:9"}, "openephys": {"url": "x"}}
+    plan = pc.PrecheckPlan(
+        bound=_bound(services=services), simulate=True, reach_services=False
+    )
+    rows = _by_device(pc.run_prechecks(plan))
+    assert rows["labwatch"].result == pc.SIMULATED
+    assert rows["labwatch"].detail == "not contacted (--push reaches it)"
+    assert rows["openephys"].result == pc.SIMULATED
+    reached: list[str] = []
+
+    def connect(url: str) -> tuple[str, str]:
+        reached.append(url)
+        return pc.OK, ""
+
+    monkeypatch.setattr(pc, "_tcp_connect", connect)
+    rows = _by_device(pc.run_prechecks(dataclasses.replace(plan, reach_services=True)))
+    assert (
+        reached == ["http://127.0.0.1:9"] and rows["openephys"].result == pc.SIMULATED
+    )
 
 
 def test_a_service_with_an_address_is_optional() -> None:
