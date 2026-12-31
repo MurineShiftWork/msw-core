@@ -396,8 +396,8 @@ def bind(
     Args:
         run: the :class:`~murineshiftwork.config.ResolvedRun`.
         host: the :class:`~murineshiftwork.config.host.HostFile`; loaded from this
-            host's lookup when not given. Secrets are always read through the host
-            lookup (``MSW_MACHINE_CONFIG``, then ``~/.msw-machine.yaml``).
+            host's lookup when not given. Secrets are resolved against this host
+            file's definitions, not whichever file the default lookup finds.
         simulate: bind for a simulated run: a missing ``port_by_path`` link is a
             warning, and the port is left as the by-path name.
         defaults_sha256: the hash of this host's task package defaults, to compare
@@ -544,7 +544,7 @@ def bind(
         }
     if secrets_for is not None:
         sections = _secret_parts(sections, secrets_for)
-    secrets, filled = _secrets(sections, problems)
+    secrets, filled = _secrets(sections, problems, host)
 
     # 8. derived
     boxes = thaw(run.boxes)
@@ -828,13 +828,16 @@ def _ports(
 
 
 def _secrets(
-    sections: dict[str, Any], problems: list[str]
+    sections: dict[str, Any], problems: list[str], host: Any = None
 ) -> tuple[dict[str, str], dict[str, Any]]:
+    """Fill the secrets of ``sections`` from ``host`` (the host file the run was
+    bound with, not whichever file the default lookup finds)."""
     from msw_plugin_api.host import HostConfigError
     from msw_plugin_api.secrets import SecretError, fill_secrets, resolve_secret
 
+    of_host = secret_host_kw(host)
     try:
-        filled = fill_secrets(sections)
+        filled = fill_secrets(sections, **of_host)
     except (SecretError, HostConfigError) as exc:
         problems.append(str(exc))
         return {}, {}
@@ -844,8 +847,21 @@ def _secrets(
     sources: dict[str, str] = {}
     for name in names:
         with suppress(SecretError):
-            sources[name] = resolve_secret(name).source
+            sources[name] = resolve_secret(name, **of_host).source
     return sources, filled.config or {}
+
+
+def secret_host_kw(host: Any) -> dict[str, Any]:
+    """``{"host": host}`` for the plugin API's secret lookup, so secrets resolve
+    against the host file the command loaded; empty (the default host lookup)
+    with an msw-plugin-api older than 0.7.0a5, whose lookup takes no host."""
+    import inspect
+
+    from msw_plugin_api.secrets import fill_secrets
+
+    if host is None or "host" not in inspect.signature(fill_secrets).parameters:
+        return {}
+    return {"host": host}
 
 
 def _secret_parts(

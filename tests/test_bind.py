@@ -28,6 +28,7 @@ from murineshiftwork.logic.bind import (  # noqa: E402
     HostSetError,
     bind,
     parse_host_set,
+    secret_host_kw,
 )
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
@@ -258,6 +259,27 @@ def test_secrets_are_filled_and_only_their_source_recorded(
     assert (
         "s3cret" not in repr(bound) and "s3cret" not in bound.to_record(NOW).to_json()
     )
+
+
+@pytest.mark.skipif(
+    not secret_host_kw(object()), reason="msw-plugin-api before 0.7.0a5 takes no host"
+)
+def test_secrets_resolve_against_the_host_bind_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # no default host file anywhere: only the passed host defines the secret
+    monkeypatch.delenv("MSW_MACHINE_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("RIG_A_AGENTS", "agent-s3cret")
+    run = _run(_tree(tmp_path / "t"))
+    host = _host(
+        services={"lab": {"token": {"secret": "camera_agent_token"}}},
+        secrets={"camera_agent_token": {"env": "RIG_A_AGENTS"}},
+    )
+    bound = bind(run, host, simulate=True, claims=CLAIMS)
+    assert bound.secret_filled("services")["lab"]["token"].reveal() == "agent-s3cret"
+    assert "agent-s3cret" not in bound.to_record(NOW).to_json()
+    assert "camera_agent_token" in bound.secrets
 
 
 def test_a_stale_calibration_warns(tmp_path: Path) -> None:
