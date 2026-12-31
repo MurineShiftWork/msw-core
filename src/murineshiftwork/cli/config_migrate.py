@@ -147,29 +147,94 @@ def run_config_migrate(
     if not target:
         print("dry run: nothing written (--write <dir> or --update <tree> to write)")
         return
-    rules = tree.rules_files(
-        plan, Path(map_file).read_bytes(), Path(aliases_file).read_bytes()
+    map_text, aliases_text = (
+        Path(map_file).read_bytes(),
+        Path(aliases_file).read_bytes(),
     )
+    recorded, recorded_hosts = (
+        tree.recorded_hashes(Path(update)) if update else ({}, {})
+    )
+    host_texts, kept_keys, changed_keys = tree.keep_host_keys(host_texts, hosts_dir)
+    hashes = tree.file_hashes(
+        texts, plan, tree.rules_files(plan, map_text, aliases_text)
+    )
+    rules = tree.rules_files(
+        plan,
+        map_text,
+        aliases_text,
+        files=hashes,
+        hosts={rel: tree.sha256_text(t) for rel, t in host_texts.items()},
+    )
+    host_drift = _host_drift(hosts_dir, changed_keys, recorded_hosts)
     try:
         tree.write_hosts({}, hosts_dir, Path(target))  # refuse before writing
         if update:
-            done = carry.update(Path(update), plan, texts, rules)
+            done = carry.update(Path(update), plan, texts, rules, recorded)
         else:
             written = tree.write(plan, texts, Path(write), rules)
+        hosts_written = _changed_hosts(hosts_dir, host_texts)
         tree.write_hosts(host_texts, hosts_dir, Path(target))
     except tree.MigrationError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
     if update:
+        for rel in done.drifted:
+            print(
+                f"warning: {rel} was edited since the last migrate; the update "
+                "replaced it (put the change into the v2 files or the map)"
+            )
         print(
             f"updated {update}: {len(done.written)} written, {len(done.removed)} "
             f"removed, {done.unchanged} unchanged"
         )
+        for rel in done.written:
+            print(f"  wrote {rel}")
         for rel in done.removed:
             print(f"  removed {rel}")
+        for rel in done.kept:
+            print(f"  kept {rel} (not written by migrate)")
     else:
         print(f"wrote {len(written)} files to {write}")
+    for rel, keys in host_drift.items():
+        print(
+            f"warning: host file {hosts_dir / rel} was edited since the last "
+            f"migrate; these keys take migrate's value again: {', '.join(keys)}"
+        )
+    for rel in hosts_written:
+        print(f"  wrote {hosts_dir / rel}")
+    for rel, keys in sorted(kept_keys.items()):
+        print(
+            f"  kept in {hosts_dir / rel} (not written by migrate): {', '.join(keys)}"
+        )
     _print_hosts(plan, hosts_dir)
+
+
+def _changed_hosts(hosts_dir: Path, texts: dict[str, str]) -> list[str]:
+    """The host files whose content the write changes (new ones included)."""
+    out = []
+    for rel, text in sorted(texts.items()):
+        path = hosts_dir / rel
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            out.append(rel)
+    return out
+
+
+def _host_drift(
+    hosts_dir: Path, changed: dict[str, list[str]], recorded: dict[str, str]
+) -> dict[str, list[str]]:
+    """Per host file edited since the last migrate wrote it (its sha256 is not
+    the recorded one, or none is recorded), the keys migrate writes whose value
+    the edit changed: this write gives them migrate's value again (keys migrate
+    does not write are kept)."""
+    from murineshiftwork.logic.migrate.tree import sha256_text
+
+    out = {}
+    for rel, keys in sorted(changed.items()):
+        path = hosts_dir / rel
+        text = path.read_text(encoding="utf-8")
+        if recorded.get(rel) != sha256_text(text):
+            out[rel] = keys
+    return out
 
 
 def _print_hosts(plan: Any, hosts_dir: Path) -> None:

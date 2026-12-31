@@ -295,6 +295,12 @@ class Update:
     written: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     unchanged: int = 0
+    kept: list[str] = field(default_factory=list)
+    """Files under ``state/`` migrate neither wrote nor took state from: left as
+    they are."""
+    drifted: list[str] = field(default_factory=list)
+    """Files whose content is not what the last migrate wrote (a hand edit) and
+    that this update replaces."""
 
 
 def is_generated(path: Path) -> bool:
@@ -323,12 +329,20 @@ def update(
     plan: Plan,
     texts: Mapping[str, str],
     extra: Mapping[str, bytes],
+    recorded: Mapping[str, str] | None = None,
 ) -> Update:
     """Write a regenerated plan over an existing tree (see the module doc).
+
+    ``recorded`` is the sha256 per file the last migrate wrote (``.msw/migrate.
+    yaml`` ``files``): a file that no longer has it and that the update replaces is
+    listed as drifted. A file under ``state/`` is removed only when migrate wrote it
+    or took state from it; any other is kept and listed.
 
     Raises:
         MigrationError: the tree holds hand-written fragments.
     """
+    import hashlib
+
     lost = hand_written(root, texts)
     if lost:
         raise MigrationError(
@@ -341,11 +355,25 @@ def update(
     wanted[".gitignore"] = GITIGNORE.encode("utf-8")
     for rel, src in plan.copies.items():
         wanted[rel] = Path(src).read_bytes()
+    state = read_tree_state(root)
+    carried = {rel for _, rel in state.subjects.values()} | {
+        rel for _, rel in state.calibrations.values()
+    }
+    for rel, sha in sorted((recorded or {}).items()):
+        path = root / rel
+        if not path.is_file() or rel not in wanted:
+            continue
+        current = path.read_bytes()
+        if hashlib.sha256(current).hexdigest() != sha and current != wanted[rel]:
+            out.drifted.append(rel)
     for path in _tree_files(root):
         rel = path.relative_to(root).as_posix()
         if rel in wanted:
             continue
         top = rel.split("/", 1)[0]
+        if top == STATE and not (rel in carried or is_generated(path)):
+            out.kept.append(rel)  # hand-written: neither migrate's nor state it read
+            continue
         if (
             # a state file whose content went to the per-subject or per-machine file
             (top == STATE and path.suffix == ".yaml")

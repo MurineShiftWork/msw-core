@@ -1529,9 +1529,7 @@ def render_hosts(plan: Plan) -> dict[str, str]:
         )
         todo = plan.host_todo.get(name) or []
         if todo:
-            text += "# To add on this host by hand:\n" + "".join(
-                f"# - {line}\n" for line in todo
-            )
+            text += f"{HOST_TODO}\n" + "".join(f"# - {line}\n" for line in todo)
         out[f"{name}.yaml"] = text
     return out
 
@@ -1548,6 +1546,122 @@ def validate_hosts(texts: Mapping[str, str]) -> list[str]:
         except ConfigError as exc:
             problems.append(str(exc))
     return problems
+
+
+HOST_TODO = "# To add on this host by hand:"
+
+
+def _not_in(existing: Mapping, rendered: Mapping) -> dict:
+    """The part of ``existing`` that ``rendered`` does not write: keys it lacks,
+    and below a mapping both hold, the same again."""
+    out: dict = {}
+    for key, value in existing.items():
+        if key not in rendered:
+            out[key] = copy.deepcopy(value)
+        elif isinstance(value, Mapping) and isinstance(rendered[key], Mapping):
+            below = _not_in(value, rendered[key])
+            if below:
+                out[key] = below
+    return out
+
+
+def keep_host_keys(
+    texts: Mapping[str, str], out_dir: Path
+) -> tuple[dict[str, str], dict[str, list[str]], dict[str, list[str]]]:
+    """The host files to write, each keeping the keys its file in ``out_dir``
+    holds and migrate does not write (``paths.data``, a camera agent added on the
+    rig); per file the dotted keys kept, and the keys migrate writes whose value
+    the file had changed (they take migrate's value again).
+
+    A file that does not parse is replaced as before (its keys are not kept).
+    """
+    out: dict[str, str] = {}
+    kept: dict[str, list[str]] = {}
+    changed: dict[str, list[str]] = {}
+    for rel, text in texts.items():
+        path = Path(out_dir) / rel
+        out[rel] = text
+        if not path.is_file():
+            continue
+        try:
+            existing = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        rendered = yaml.safe_load(text) or {}
+        if not isinstance(existing, Mapping) or not isinstance(rendered, Mapping):
+            continue
+        owned = [
+            ".".join(p)
+            for p, value in leaves(rendered)
+            if _value_at_path(existing, p) is not _MISSING
+            and _value_at_path(existing, p) != value
+        ]
+        if owned:
+            changed[rel] = owned
+        extra = _not_in(existing, rendered)
+        if not extra:
+            continue
+        kept[rel] = [".".join(p) for p, _ in leaves(extra)]
+        head, body = text.split("---\n", 1)
+        todo = body[body.index(HOST_TODO) :].splitlines() if HOST_TODO in body else []
+        # what is left to add by hand, without what the file now holds
+        todo = [
+            line
+            for line in todo
+            if not any(line.startswith(f"# - {key}:") for key in kept[rel])
+        ]
+        tail = "\n".join(todo) + "\n" if len(todo) > 1 else ""
+        out[rel] = dump(deep_merge(dict(rendered), extra), head) + tail
+    return out, kept, changed
+
+
+_MISSING = object()
+
+
+def _value_at_path(data: Any, path: tuple) -> Any:
+    for part in path:
+        if not isinstance(data, Mapping):
+            return _MISSING
+        match = [k for k in data if str(k) == part]
+        if not match:
+            return _MISSING
+        data = data[match[0]]
+    return data
+
+
+def file_hashes(
+    texts: Mapping[str, str], plan: Plan, extra: Mapping[str, bytes]
+) -> dict[str, str]:
+    """sha256 of every tree file migrate writes but ``state/`` (runs write state)
+    and ``.msw/migrate.yaml`` (which records these): ``--update`` warns when a file
+    no longer has the content it was written with."""
+    data: dict[str, bytes] = {rel: t.encode("utf-8") for rel, t in texts.items()}
+    data.update(extra)
+    data[".gitignore"] = GITIGNORE.encode("utf-8")
+    for rel, src in plan.copies.items():
+        data[rel] = Path(src).read_bytes()
+    return {
+        rel: hashlib.sha256(blob).hexdigest()
+        for rel, blob in sorted(data.items())
+        if not rel.startswith("state/") and rel != f"{RULES_DIR}/migrate.yaml"
+    }
+
+
+def recorded_hashes(tree: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """The tree file and host file hashes ``.msw/migrate.yaml`` records (empty for
+    a tree migrated before they were recorded)."""
+    path = Path(tree) / RULES_DIR / "migrate.yaml"
+    try:
+        meta = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}, {}
+    if not isinstance(meta, Mapping):
+        return {}, {}
+    return dict(meta.get("files") or {}), dict(meta.get("hosts") or {})
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def write_hosts(texts: Mapping[str, str], out_dir: Path, tree: Path) -> list[Path]:
@@ -1577,8 +1691,17 @@ table a run reads v2 names through), ``map.yaml``, and ``migrate.yaml`` (their
 hashes and the v2 revision). The loader does not read it."""
 
 
-def rules_files(plan: Plan, map_text: bytes, aliases_text: bytes) -> dict[str, bytes]:
-    """The tree's ``.msw/`` files: the rules as given, byte for byte, and their hashes."""
+def rules_files(
+    plan: Plan,
+    map_text: bytes,
+    aliases_text: bytes,
+    files: Mapping[str, str] | None = None,
+    hosts: Mapping[str, str] | None = None,
+) -> dict[str, bytes]:
+    """The tree's ``.msw/`` files: the rules as given, byte for byte, and their
+    hashes; with ``files`` and ``hosts`` also the sha256 of every tree file
+    (:func:`file_hashes`) and host file migrate writes, for ``--update`` to warn
+    on hand edits."""
     from importlib.metadata import PackageNotFoundError, version
 
     try:
@@ -1592,6 +1715,10 @@ def rules_files(plan: Plan, map_text: bytes, aliases_text: bytes) -> dict[str, b
         "aliases_sha256": hashlib.sha256(aliases_text).hexdigest(),
         "msw_core": core,
     }
+    if files is not None:
+        meta["files"] = dict(sorted(files.items()))
+    if hosts is not None:
+        meta["hosts"] = dict(sorted(hosts.items()))
     head = (
         f"{GENERATED}: the rules this tree was migrated with.\n"
         "# A run reads v2 key names through aliases.yaml.\n"
