@@ -269,19 +269,29 @@ def _task_version(bind: Mapping, view: RunView) -> Any:
     return view.package.get("version") or None
 
 
-def v2_camera_groups(view: RunView) -> list[Any]:
-    """The schema 3 cameras device of the run as v2 camera groups."""
+def v2_camera_groups(view: RunView, *, inline: bool = False) -> list[Any]:
+    """The schema 3 cameras device of the run as v2 camera groups.
+
+    A group's config file is inlined (``{file, content_sha256, content}``) when its
+    backend's claim is installed. ``inline`` keeps it so: a run hands the backend
+    the content it resolved and hashed, never a path read again from disk (a run
+    from a bundle or from ``-f`` files has no tree to read it from). Otherwise the
+    group names the file, as v2 did (the equivalence view).
+    """
+    from murineshiftwork.config.frozen import thaw
+
     from murineshiftwork.logic.config.models import CameraGroup
 
     dev = view.entity("cameras") or {}
     groups = []
     for group in dev.get("groups") or []:
         settings = dict(group.get("settings") or {})
-        # a config file is inlined when its backend's claim is installed
         inlined = settings.get("config")
         if isinstance(inlined, Mapping) and "file" in inlined:
             settings["config"] = inlined["file"]
         settings = expand(settings, view.host_paths)
+        if inline and isinstance(inlined, Mapping) and "file" in inlined:
+            settings["config"] = thaw(inlined)  # its content as written, unexpanded
         spec = {k: v for k, v in group.items() if k != "settings"}
         groups.append(CameraGroup(**spec, settings=settings))
     return groups

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -161,7 +162,8 @@ def make_camera_client(
     if group.backend == "rce":
         settings = dict(group.settings)
         cfg_file = str(settings.get("config") or "")
-        if not (cfg_file and Path(cfg_file).exists()):
+        inlined = isinstance(settings.get("config"), Mapping)
+        if not inlined and not (cfg_file and Path(cfg_file).exists()):
             if not cli_exists:
                 raise CameraConfigError(
                     f"camera group {group.name!r}: RCE ensemble config not found: "

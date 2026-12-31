@@ -26,6 +26,7 @@ the run. Reading the RCE ensemble YAML here is plain YAML: no backend import.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -93,10 +94,14 @@ def parse_record_cameras(value: Any) -> list[str] | str:
     return list(dict.fromkeys(names))
 
 
-def _rce_agent_names(ensemble_cfg_file: str | Path) -> dict[str, str]:
+def _rce_agent_names(ensemble_cfg_file: str | Path | Mapping) -> dict[str, str]:
     """Return ``{agent instance: camera name}`` for every agent of an RCE ensemble
-    YAML, with ``""`` for an agent without a ``camera_config.description``."""
-    data = yaml.safe_load(Path(ensemble_cfg_file).read_text(encoding="utf-8")) or {}
+    YAML (a path, or the ``{file, content}`` a run inlines), with ``""`` for an
+    agent without a ``camera_config.description``."""
+    if isinstance(ensemble_cfg_file, Mapping):
+        data = ensemble_cfg_file.get("content") or {}
+    else:
+        data = yaml.safe_load(Path(ensemble_cfg_file).read_text(encoding="utf-8")) or {}
     agents = data.get("agents") or {}
     names: dict[str, str] = {}
     for instance, agent in agents.items():
@@ -105,7 +110,7 @@ def _rce_agent_names(ensemble_cfg_file: str | Path) -> dict[str, str]:
     return names
 
 
-def rce_camera_names(ensemble_cfg_file: str | Path) -> dict[str, str]:
+def rce_camera_names(ensemble_cfg_file: str | Path | Mapping) -> dict[str, str]:
     """Return ``{agent instance: camera name}`` from an RCE ensemble YAML.
 
     Agents without a ``camera_config.description`` are left out.
@@ -128,13 +133,16 @@ def camera_names(group: CameraGroup) -> list[str]:
     if group.units:
         names = group.unit_names
     elif group.backend == "rce":
-        cfg_file = str(group.settings.get("config") or "")
-        if not cfg_file or not Path(cfg_file).exists():
+        cfg = group.settings.get("config")
+        cfg_file = str(cfg or "")
+        if not isinstance(cfg, Mapping) and (
+            not cfg_file or not Path(cfg_file).exists()
+        ):
             raise CameraSelectionError(
                 f"cameras: group {group.name!r}: RCE ensemble config not found "
                 f"({cfg_file!r}); cannot check the camera names"
             )
-        agents = _rce_agent_names(cfg_file)
+        agents = _rce_agent_names(cfg if isinstance(cfg, Mapping) else cfg_file)
         unnamed = sorted(i for i, n in agents.items() if not n)
         if not agents or unnamed:
             raise CameraSelectionError(

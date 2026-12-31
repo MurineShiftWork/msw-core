@@ -1,6 +1,7 @@
 """Pre-flight hardware checks run before any session files are created."""
 
 import contextlib
+from collections.abc import Mapping
 from pathlib import Path
 
 from murineshiftwork.logic.misc import test_serial_port_is_accessible
@@ -95,6 +96,8 @@ def camera_group_file_error(group) -> str:
     label = f"camera group {group.name!r}"
     settings = group.settings
     if group.backend == "rce":
+        if isinstance(settings.get("config"), Mapping):
+            return ""  # inlined by the run: no file to find
         cfg = str(settings.get("config") or "")
         if not cfg or not Path(cfg).expanduser().exists():
             return f"{label}: Camera config not found: {cfg!r}"

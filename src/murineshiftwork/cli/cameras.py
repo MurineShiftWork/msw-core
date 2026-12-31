@@ -356,7 +356,9 @@ def _planned_group(group: Any) -> dict[str, Any]:
         "name": group.name,
         "backend": group.backend,
         "record": group.record,
-        "config": config if isinstance(config, str) else "",
+        "config": config
+        if isinstance(config, str)
+        else str((config or {}).get("file") or ""),
         "units": [
             {"name": u.name, "hw_id": getattr(u, "hw_id", "") or ""}
             for u in group.units
