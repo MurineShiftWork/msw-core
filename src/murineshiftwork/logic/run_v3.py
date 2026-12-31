@@ -617,36 +617,9 @@ class V3Config:
 
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""
-        pkg = self.bridge.packages[task]
-        entries = self.bridge.table.entries(task)
-        set_by_config = [
-            pointer
-            for pointer, source in run.provenance.items()
-            if source.level != "defaults"
-        ]
+        from murineshiftwork.logic.migrate.equivalence import present_rule
 
-        def present(key: str, alias: Any) -> bool:
-            if pkg.declares(key, mode):
-                return True
-            if alias.status == "derived-at-bind":
-                return False  # v2 code injects these, or the package declares them
-            if alias.to and alias.to.startswith("procedures."):
-                # a procedure's flat setting: its value at any level (a preset, -ts),
-                # else its bind rule (a flush without a valve list: the box's valves)
-                return True
-            if not alias.to or not alias.to.startswith("settings."):
-                return False
-            if any(
-                other != key and a.to == alias.to and pkg.declares(other, mode)
-                for other, a in entries.items()
-            ):
-                return False  # the package names this value under another key
-            pointer = "/" + alias.to.replace(".", "/")
-            return any(
-                p == pointer or p.startswith(pointer + "/") for p in set_by_config
-            )
-
-        return present
+        return present_rule(self.bridge, task, mode, run)
 
 
 def check_run_kw(bridge: Any) -> dict[str, Any]:

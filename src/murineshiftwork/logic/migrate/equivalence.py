@@ -19,7 +19,11 @@ For each record, read one at a time:
    procedure's defaults and the package modes its presets, under the procedure
    file's presets.
 3. Rebuild the v2 value of every key of the record from the run (:mod:`.view`), and
-   look for schema 3 values that no key of the record accounts for.
+   look for schema 3 values that no key of the record accounts for. Then build the
+   settings a run hands the task as ``msw run`` builds them (:func:`present_rule`
+   through :func:`~.view.v2_task_settings`, plus the keys the run injects,
+   :data:`~.view.RUNTIME_KEYS`): a key of the record a run would not hand the task
+   is ``missing``, although its value can be rebuilt.
 4. A difference is *expected* when an entry of the map's ``expected_differences``
    matches its setup, task and key (or, for a refusal, the error); any other is
    *unexpected*.
@@ -73,8 +77,10 @@ from murineshiftwork.logic.migrate.tree import convert_block, deep_merge, leaves
 from murineshiftwork.logic.migrate.view import (
     ABSENT,
     CONFIG_DIR,
+    RUNTIME_KEYS,
     RunView,
     get,
+    v2_task_settings,
     v2_value,
 )
 
@@ -642,7 +648,36 @@ class Equivalence:
             package={"session_type": pkg.session_type, "version": pkg.version},
             procedure=self.table.procedure(task),
         )
-        return "ok", self._diff(task, record, view)
+        diffs = self._diff(task, record, view)
+        present = present_rule(self, task, combo.get("mode"), run)
+        return "ok", diffs + self._not_handed(task, record, view, present, diffs)
+
+    def _not_handed(
+        self,
+        task: str,
+        record: Mapping,
+        view: RunView,
+        present: Any,
+        found: Sequence[Diff],
+    ) -> list[Diff]:
+        """The record's keys a run would not hand the task: what ``msw run`` hands
+        it is :func:`~.view.v2_task_settings` filtered by the run's
+        :func:`present_rule`, and the keys it injects itself (:data:`~.view.
+        RUNTIME_KEYS`). Rebuilding a key's value (:meth:`_diff`) does not mean the
+        task is given it."""
+        handed = _dotted(v2_task_settings(self.table, view, present)) | RUNTIME_KEYS
+        reported = {d.key for d in found if d.kind == "missing"}
+        settings = record.get("settings") or {}
+        out = []
+        for key in record.get("provenance") or {}:
+            hit = self.table.lookup_prefix(task, key)
+            if hit is None or hit[0].status == "dropped" or key in reported:
+                continue
+            parts = key.split(".")
+            if any(".".join(parts[:n]) in handed for n in range(1, len(parts) + 1)):
+                continue
+            out.append(Diff(key, "missing", _v2(settings, key), None))
+        return out
 
     def _diff(self, task: str, record: Mapping, view: RunView) -> list[Diff]:
         diffs: list[Diff] = []
@@ -835,6 +870,54 @@ class Equivalence:
         group["setups"][combo["setup"]] += 1
         if len(group["samples"]) < SAMPLES_PER_GROUP:
             group["samples"].append({**combo, "v2": diff.v2, "v3": diff.v3})
+
+
+def present_rule(bridge: Equivalence, task: str, mode: str | None, run: Any) -> Any:
+    """v2's rule for which keys a run's settings hold (``present`` of
+    :func:`~.view.v2_task_settings`), as ``msw run`` applies it: a key the package
+    declares (its defaults or the mode's block), a procedure's flat setting, or a
+    schema 3 value some config level sets (not only the package defaults). Keys
+    the v2 runner injects (``derived-at-bind``) are left to the run."""
+    pkg = bridge.packages[task]
+    entries = bridge.table.entries(task)
+    set_by_config = [
+        pointer
+        for pointer, source in run.provenance.items()
+        if source.level != "defaults"
+    ]
+
+    def present(key: str, alias: Alias) -> bool:
+        if pkg.declares(key, mode):
+            return True
+        if alias.status == "derived-at-bind":
+            return False  # v2 code injects these, or the package declares them
+        if alias.to and alias.to.startswith("procedures."):
+            # a procedure's flat setting: its value at any level (a preset, -ts),
+            # else its bind rule (a flush without a valve list: the box's valves)
+            return True
+        if not alias.to or not alias.to.startswith("settings."):
+            return False
+        if any(
+            other != key and a.to == alias.to and pkg.declares(other, mode)
+            for other, a in entries.items()
+        ):
+            return False  # the package names this value under another key
+        pointer = "/" + alias.to.replace(".", "/")
+        return any(p == pointer or p.startswith(pointer + "/") for p in set_by_config)
+
+    return present
+
+
+def _dotted(settings: Mapping[str, Any], prefix: str = "") -> set[str]:
+    """Every key of task settings and of their nested mappings, dotted; a flat
+    ``settings.*`` key stays whole."""
+    out: set[str] = set()
+    for key, value in settings.items():
+        name = f"{prefix}{key}"
+        out.add(name)
+        if isinstance(value, Mapping) and not str(key).startswith("settings."):
+            out |= _dotted(value, name + ".")
+    return out
 
 
 REWRITE_KEYS = frozenset({"from", "prefix", "to", "field"})

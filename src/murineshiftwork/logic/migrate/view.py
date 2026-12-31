@@ -57,6 +57,26 @@ ABSENT: Any = _Absent()
 
 BY_PATH = "/dev/serial/by-path/"
 VALVE_SAMPLE_UL = (1.0, 2.0, 5.0)
+#: task settings ``msw run`` injects itself, besides the ones
+#: :func:`v2_task_settings` builds (``cli/evaluate.py``: the run's extra injections
+#: and the valve callable)
+RUNTIME_KEYS: frozenset[str] = frozenset(
+    {
+        "calibration_file_liquid",
+        "calibration_file_sound",
+        "calibration_file_stage",
+        "serial_port_stage",
+        "serial_port_pulsepal",
+        "serial_port_scale",
+        "scale_type",
+        "scale_baudrate",
+        "scale_protocol",
+        "settings.stage",
+        "config_dir",
+        "valve_s_for_ul",
+    }
+)
+
 CONFIG_DIR = "<config_dir>"
 OUT_PATH = "<out_path>"
 

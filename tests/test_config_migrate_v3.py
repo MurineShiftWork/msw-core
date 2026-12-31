@@ -397,6 +397,50 @@ def test_equivalence_counts_equal_expected_and_unexpected(
     assert "task-a: `n_trials` changed (1 records)" in text
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_key_the_run_would_not_hand_the_task_is_missing(
+    v2: Path, tmp_path: Path, declared: bool
+) -> None:
+    """A v2 key whose value the run can rebuild but does not hand the task (the
+    package does not declare it and the runner does not inject it) is missing."""
+    aliases: dict[str, Any] = copy.deepcopy(ALIASES)
+    # BNC_SYNC is known to the table only as a shared runtime key, as when a task's
+    # own entry is removed
+    aliases["common"]["BNC_SYNC"] = aliases["tasks"]["task-a"]["keys"].pop("BNC_SYNC")
+    plan = tree.plan_migration(v2, _map(), aliases)
+    out = tmp_path / "v3"
+    tree.write(plan, tree.render(plan), out)
+    packages = tmp_path / "packages"
+    default = {"n_trials": 20, "window": 1, **({"BNC_SYNC": 1} if declared else {})}
+    _write(packages / "task-a" / "task.yaml", {"version": 2, "default": default})
+    checker = eq.Equivalence(out, _map(), aliases, eq.find_task_dirs([packages]))
+    base = tmp_path / "baseline"
+    keys = ["n_trials", "window", "reward_ul", "barcode_bit_duration_ms", "BNC_SYNC"]
+    values = {
+        "n_trials": 50,
+        "window": 3,
+        "reward_ul": 2.5,
+        "barcode_bit_duration_ms": 100.0,
+        "BNC_SYNC": 1,
+    }
+    _baseline(base, "task-a", "", values, keys, {"serial_port_bpod": "COM1"})
+    report = checker.run(base)
+    if declared:
+        assert (report.equal, report.unexpected) == (1, 0)
+    else:
+        assert report.unexpected == 1
+        ((task, key, kind, _),) = report.groups
+        assert (task, key, kind) == ("task-a", "BNC_SYNC", "missing")
+
+
+def test_the_runtime_keys_are_the_ones_the_run_injects() -> None:
+    from murineshiftwork.cli.evaluate import _extra_injections_from_args
+    from murineshiftwork.logic.migrate.view import RUNTIME_KEYS
+
+    args = dict.fromkeys(RUNTIME_KEYS, "x")
+    assert set(_extra_injections_from_args(args)) | {"valve_s_for_ul"} == RUNTIME_KEYS
+
+
 def test_cli_migrate_dry_run_and_write(v2: Path, tmp_path: Path, capsys) -> None:
     map_file, alias_file = tmp_path / "map.yaml", tmp_path / "aliases.yaml"
     _write(map_file, _map())
