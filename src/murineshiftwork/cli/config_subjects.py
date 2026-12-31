@@ -32,6 +32,7 @@ from typing import Any
 
 EXIT_OK = 0
 EXIT_MISMATCH = 1
+EXIT_USAGE = 2
 
 
 @dataclass
@@ -134,11 +135,23 @@ def run_config_check_subjects(
 ) -> None:
     """Handler for ``msw config check-subjects``."""
     from murineshiftwork.cli.entities import (
-        EntityCommandError,
         _config,
         subject_namespace,
     )
 
+    usage = ""
+    for flag, value in (
+        ("--v2", v2_dir),
+        ("--golden", golden_dir),
+        ("--data", data_dir),
+    ):
+        if value and not Path(value).is_dir():
+            usage = usage or f"{flag} {value}: not a directory"
+    if not (v2_dir or golden_dir or data_dir):
+        usage = "give --v2 DIR, --golden DIR or --data DIR"
+    if usage:
+        print(f"msw config check-subjects: {usage}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
     config = _config(config_dir, files or [])
     document = config.bridge.document
     ns = subject_namespace(config, namespace)
@@ -149,13 +162,6 @@ def run_config_check_subjects(
     for line in invalid:
         print(f"MISMATCH {line}", file=sys.stderr)
     checks: list[SourceCheck] = []
-    for flag, value in (
-        ("--v2", v2_dir),
-        ("--golden", golden_dir),
-        ("--data", data_dir),
-    ):
-        if value and not Path(value).is_dir():
-            raise EntityCommandError(f"{flag} {value}: not a directory")
     if v2_dir:
         names, ids = v2_names(Path(v2_dir))
         checks.append(check_names(document, "v2 tree", names, ns, ids))
@@ -164,10 +170,6 @@ def run_config_check_subjects(
         checks.append(check_names(document, "golden", golden, ns))
     if data_dir:
         checks.append(check_names(document, "data", data_names(Path(data_dir)), ns))
-    if not checks:
-        raise EntityCommandError(
-            "msw config check-subjects: give --v2 DIR, --golden DIR or --data DIR"
-        )
     failed = bool(invalid)
     for check in checks:
         print(

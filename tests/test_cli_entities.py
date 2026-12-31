@@ -354,6 +354,22 @@ def test_check_subjects_compares_folder_names(
     assert "MISMATCH data: s001_m0001_008: subject s001 builds 's001_m0001_007'" in err
 
 
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        ([], "give --v2 DIR, --golden DIR or --data DIR"),
+        (["--data", "missing-dir"], "--data missing-dir: not a directory"),
+    ],
+)
+def test_check_subjects_usage_exits_2_in_one_line(
+    tree: Path, capsys, argv: list[str], message: str
+) -> None:
+    assert _check_subjects(tree, *argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"msw config check-subjects: {message}\n"
+
+
 MINIMAL = """\
 name: minimal
 version: '1.0'

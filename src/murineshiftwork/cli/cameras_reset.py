@@ -214,7 +214,7 @@ def _config_error(out: dict[str, Any], message: str, as_json: bool) -> int:
         out.update(ok=False, error=message, groups=[])
         print(json.dumps(out, indent=2))
     else:
-        print(f"camera config error: {message}", file=sys.stderr)
+        print(f"msw cameras reset: {message}", file=sys.stderr)
     return EXIT_CONFIG_ERROR
 
 

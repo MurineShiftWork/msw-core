@@ -51,7 +51,7 @@ def run_cli(*args):
                 print(message, file=sys.stderr)
             # the traceback still reaches the central log file (debug), not the console
             logging.debug("msw %s %s", command, verb, exc_info=exc)
-            sys.exit(1)
+            sys.exit(_refusal_exit(args_dict, exc))
         # Log, not re-raise: the root logger writes to the console and the central CLI log, so
         # the traceback lands in both once (an uncaught exception reaches the console only).
         logging.exception("msw %s failed", args_dict.get("command", ""))
@@ -195,6 +195,27 @@ def _expected_failure(args_dict: dict, exc: BaseException) -> str | None:
         "init",
     )
     return "refused" if reads and isinstance(exc, _refusals()) else None
+
+
+#: commands whose help gives exit 2 for a config error (1 is a failed check)
+_CHECKS: dict[str, frozenset[str] | None] = {
+    "hardware": frozenset({"check"}),
+    "cameras": frozenset({"check", "reset"}),
+}
+
+
+def _refusal_exit(args_dict: dict, exc: BaseException) -> int:
+    """The exit code of an expected failure: 2 for a config the check commands
+    cannot use (a v2 tree, none, one they cannot read), as for their own config
+    errors; 1 otherwise."""
+    from murineshiftwork.logic.config.io import Schema3TreeError
+    from murineshiftwork.logic.config_source import ConfigSourceError
+
+    if _named(_CHECKS, args_dict) and isinstance(
+        exc, ConfigSourceError | Schema3TreeError
+    ):
+        return 2
+    return 1
 
 
 def _missing_package(exc: BaseException) -> str | None:
