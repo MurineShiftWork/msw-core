@@ -479,3 +479,13 @@ def test_a_simulated_run_lists_its_host_attach_as_simulated(tmp_path) -> None:
     args.update(simulate=False)
     rows = _by_device(run_prechecks_v3(args, prepared, {}))
     assert (rows["openephys"].result, rows["openephys"].required) == (pc.WARN, False)
+
+
+def test_a_substance_mismatch_is_an_optional_warning_row() -> None:
+    bound = _bound()
+    bound.substance_mismatches = ("port 1: rewards 'sucrose', but valve 1 was ...",)
+    report = pc.run_prechecks(pc.PrecheckPlan(bound=bound))
+    (row,) = report.results
+    assert (row.device, row.result, row.required) == ("port 1", pc.WARN, False)
+    assert report.ok
+    assert report.record()["checks"][0]["detail"].startswith("port 1: rewards")

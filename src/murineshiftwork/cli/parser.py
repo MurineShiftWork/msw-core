@@ -609,6 +609,17 @@ def make_subparser_run(sub_parsers):
     msw run --setup setup-x -t task_name -s subject_name \\
         --host-set paths.data=/mnt/scratch
         (a host value for this run only; the host file unchanged)
+    msw run --setup setup-x -t flush [--mode fill]
+        (flush: without --mode every valve the box declares opens at once, in
+        parallel; the presets fill, wash and test open the box's valves one
+        after another, splitting the preset's total time across them; no preset
+        opens all valves at once)
+
+Reward substance: a port's substance is recorded, never a reason to refuse. Flush,
+the valve actions and the calibrations do not compare it, so a line can be primed
+with a new liquid before its valve is calibrated; another run warns in one line
+when a port's substance is not its valve calibration's, and run.json records it
+(prechecks).
 
 Exit codes: 0 completed, 1 failed or refused, 3 completed degraded (video asked for
 under camera failure 'continue', no camera recorded), 4 completed with partial camera
@@ -737,7 +748,9 @@ def make_subparser_action(sub_parsers):
             volume (volume_ul) is turned into an open time through the valve's
             calibration in force (the config's state/machines.<machine>.yaml).
             A live session on the setup refuses the action. --simulate opens
-            nothing and prints what would happen.
+            nothing and prints what would happen. The port's reward substance is
+            not compared with the calibration's: prime a line with a new liquid
+            here before calibrating it.
 
             Actions and parameters (KEY=VALUE):
               valve_pulse  valve_id=N, duration_s (0.025) or volume_ul,
