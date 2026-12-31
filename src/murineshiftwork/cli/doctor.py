@@ -286,13 +286,16 @@ def check_secrets(host: Any, machine: Any) -> dict[str, Any]:
     from msw_plugin_api.host import HostConfigError
     from msw_plugin_api.secrets import SecretError, resolve_secret
 
+    from murineshiftwork.logic.bind import secret_host_kw
+
     referenced = _secret_names(dict(host.services))
     if machine is not None:
         referenced |= _secret_names(machine.model_dump(mode="python"))
     found, missing = [], []
     for name in sorted(referenced):
         try:
-            found.append(f"{name} ({resolve_secret(name, host=host).source})")
+            source = resolve_secret(name, **secret_host_kw(host)).source
+            found.append(f"{name} ({source})")
         except (SecretError, HostConfigError) as exc:
             missing.append(_line(exc))
     unused = sorted(set(host.secrets) - referenced)

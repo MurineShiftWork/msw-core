@@ -28,6 +28,7 @@ from murineshiftwork.logic.bind import (  # noqa: E402
     HostSetError,
     bind,
     parse_host_set,
+    secret_host_kw,
 )
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
@@ -260,6 +261,9 @@ def test_secrets_are_filled_and_only_their_source_recorded(
     )
 
 
+@pytest.mark.skipif(
+    not secret_host_kw(object()), reason="msw-plugin-api before 0.7.0a5 takes no host"
+)
 def test_secrets_resolve_against_the_host_bind_was_given(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
