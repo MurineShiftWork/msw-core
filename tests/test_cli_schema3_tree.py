@@ -46,10 +46,10 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _refused(argv: list[str], caplog: pytest.LogCaptureFixture) -> str:
+def _refused(argv: list[str], caplog: pytest.LogCaptureFixture, code: int = 1) -> str:
     with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as info:
         run_cli(argv)
-    assert info.value.code == 1
+    assert info.value.code == code
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1 and errors[0].exc_info is None  # one line, no traceback
     return errors[0].getMessage()
@@ -88,7 +88,9 @@ def v2_tree(tmp_path: Path) -> Path:
 )
 def test_every_command_refuses_a_v2_tree(tree, v2_tree, caplog, argv) -> None:
     before = _snapshot(v2_tree)
-    message = _refused([*argv, "-cd", str(v2_tree)], caplog)
+    # the check commands give 2 for a config error, as their help says
+    code = 2 if argv[0] in ("hardware", "cameras") else 1
+    message = _refused([*argv, "-cd", str(v2_tree)], caplog, code)
     assert message == f"msw {argv[0]} refused: {V2} ({v2_tree})"
     assert _snapshot(v2_tree) == before
 
