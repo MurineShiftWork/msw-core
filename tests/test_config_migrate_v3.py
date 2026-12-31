@@ -1124,6 +1124,52 @@ def test_update_removes_stale_generated_files_and_keeps_hand_written_ones(
         carry.update(out, plan, tree.render(plan), {})
 
 
+def test_update_names_its_files_and_keeps_what_it_did_not_write(
+    v2: Path, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "v3"
+    hosts = tmp_path / "v3.hosts"
+    _cli(v2, tmp_path, "--write", str(out))
+    meta = yaml.safe_load((out / ".msw" / "migrate.yaml").read_text())
+    assert "setups/setup-a.yaml" in meta["files"]
+    assert not any(rel.startswith("state/") for rel in meta["files"])
+    assert set(meta["hosts"]) == {"rig-a.yaml"}
+    capsys.readouterr()
+
+    # a hand edit to a generated file, a key added to the host file by hand, a
+    # migrate-owned host value changed, and a hand-written note under state/
+    setup = out / "setups" / "setup-a.yaml"
+    setup.write_text(setup.read_text() + "# edited\n")
+    host = hosts / "rig-a.yaml"
+    data = yaml.safe_load(host.read_text())
+    data.setdefault("paths", {})["data"] = "/data/rig-a"
+    data["machine"] = "rig-z"
+    host.write_text(yaml.safe_dump(data))
+    notes = out / "state" / "notes.yaml"
+    notes.write_text("remember: refill\n")
+
+    _cli(v2, tmp_path, "--update", str(out))
+    printed = capsys.readouterr().out
+    assert (
+        "warning: setups/setup-a.yaml was edited since the last migrate; "
+        "the update replaced it" in printed
+    )
+    assert "  wrote setups/setup-a.yaml" in printed
+    assert "  kept state/notes.yaml (not written by migrate)" in printed
+    assert notes.read_text() == "remember: refill\n"
+    assert "these keys take migrate's value again: machine" in printed
+    assert f"  kept in {host} (not written by migrate): paths.data" in printed
+    data = yaml.safe_load(host.read_text())
+    assert (data["paths"]["data"], data["machine"]) == ("/data/rig-a", "rig-a")
+
+    # a second update changes nothing and warns about nothing
+    _cli(v2, tmp_path, "--update", str(out))
+    printed = capsys.readouterr().out
+    assert "warning" not in printed
+    assert "0 written, 0 removed" in printed
+    assert "  wrote " not in printed
+
+
 def test_update_needs_a_schema_3_tree(v2: Path, tmp_path: Path, capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         _cli(v2, tmp_path, "--update", str(tmp_path / "nothing"))
