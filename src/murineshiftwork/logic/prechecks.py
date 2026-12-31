@@ -13,8 +13,12 @@ checks for a setup without starting a run, and ``msw doctor`` runs it for a setu
   only looked for (``/dev`` node present), never opened, so a port another process
   holds is not disturbed. Each port is checked once, whatever its roles.
 - **Sound device**: when the task's settings turn sound on (``enable_sound``, or
-  ``reward_sound.enabled``), the output device is looked up by name in the host's
-  device list; nothing is opened.
+  ``reward_sound.enabled``), and for a hardware check of a setup that uses a sound
+  device, the output device is looked up as the run looks it up
+  (:func:`~murineshiftwork.logic.sounds.resolve_output_device`: the named device,
+  then the fallback device, then the default output); nothing is opened. A fallback
+  warns naming the device the run will use; only a host with no output device
+  fails.
 - **Camera groups**: each group the run starts is configured by its backend (the
   file it needs, the settings it accepts; no camera is contacted), and each camera
   agent the group names is asked for its status (one GET of the agent API's
@@ -87,7 +91,7 @@ WARN_FREE_GB: Final = 20.0
 
 OE_DEFAULT_PORT: Final = 37497
 OPEN_EPHYS: Final = "openephys"
-DEFAULT_SOUND_DEVICE: Final = "XONAR SOUND CARD"
+DEFAULT_SOUND_DEVICE: Final = "XONAR SOUND CARD"  # sounds.FALLBACK_SOUND_DEVICE
 """The device tasks open when their settings name none (``StereoSound``'s)."""
 RCE_API_PREFIX: Final = "/api/v1"
 
@@ -204,18 +208,36 @@ class PrecheckPlan:
     simulate: bool = False
 
 
-def sound_device(settings: Mapping[str, Any]) -> str | None:
+def sound_device(settings: Mapping[str, Any], bound: Any = None) -> str | None:
     """The sound device a run of these (v2) task settings opens, or None.
 
-    The task packages turn sound on with ``enable_sound`` (the device is the
-    default one) or with a ``reward_sound`` block (``enabled``, ``device``).
+    The task packages turn sound on with ``enable_sound`` or with a
+    ``reward_sound`` block (``enabled``, ``device``). Without a device in the
+    settings it is the setup's sound device (``bound``), else the default one.
     """
     reward = settings.get("reward_sound")
     if isinstance(reward, Mapping) and reward.get("enabled"):
-        return str(reward.get("device") or DEFAULT_SOUND_DEVICE)
+        return str(reward.get("device") or setup_sound_device(bound))
     if settings.get("enable_sound"):
-        return str(settings.get("sound_device") or DEFAULT_SOUND_DEVICE)
+        return str(settings.get("sound_device") or setup_sound_device(bound))
     return None
+
+
+def setup_sound_device(bound: Any) -> str:
+    """The device name of the setup's sound entity (``uses.sound``), else
+    :data:`DEFAULT_SOUND_DEVICE`."""
+    if bound is None:
+        return DEFAULT_SOUND_DEVICE
+    name = (getattr(bound.run, "uses", None) or {}).get("sound")
+    device = (bound.devices or {}).get(name) if name else None
+    if isinstance(device, Mapping) and device.get("device"):
+        return str(device["device"])
+    return DEFAULT_SOUND_DEVICE
+
+
+def uses_sound(bound: Any) -> bool:
+    """Whether the setup names a sound device (``uses.sound``)."""
+    return bool((getattr(bound.run, "uses", None) or {}).get("sound"))
 
 
 def _fixed(result: str, detail: str = "") -> Callable[[], tuple[str, str]]:
@@ -432,18 +454,25 @@ def _serial_present(port: str) -> tuple[str, str]:
 
 
 def _sound_device(name: str) -> tuple[str, str]:
+    """The output device the run will open for ``name``, by the run's own lookup
+    (:func:`~murineshiftwork.logic.sounds.resolve_output_device`): ok for the named
+    device, a warning naming the device used for a fallback, a failure only when
+    this host has no output device."""
     try:
-        from murineshiftwork.logic.sounds import find_sound_device
+        from murineshiftwork.logic.sounds import resolve_output_device
 
-        found = find_sound_device(name)
+        found = resolve_output_device(name)
     except ImportError as exc:
         return FAIL, f"sound library not installed ({exc})"
     except Exception as exc:  # noqa: BLE001 - PortAudio errors have no common base
         return FAIL, f"device list not read: {type(exc).__name__}: {exc}"
-    if not found:
-        return FAIL, f"no output device named {name!r} on this host"
-    index, info = found
-    return OK, f"[{index}] {info.get('name', name)}"
+    if found is None:
+        return FAIL, f"no output device on this host (looked for {name!r})"
+    where = f"[{found.index}] {found.name}"
+    if found.how == "named":
+        return OK, where
+    what = "fallback device" if found.how == "fallback" else "default output"
+    return WARN, f"{name!r} not found; the run uses the {what} {where}"
 
 
 def _camera_config(group: Any) -> tuple[str, str]:
