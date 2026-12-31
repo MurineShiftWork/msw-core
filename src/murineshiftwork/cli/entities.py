@@ -298,10 +298,26 @@ def find_subject(config: Any, name: str, namespace: Any) -> str:
 
 def _lookup_namespace(config: Any, given: str) -> Any:
     """The namespace folder names are looked up and shown with; ``None`` (key and
-    alias only, a note on stderr) when the tree does not name exactly one."""
+    alias only, a note on stderr) when the tree names none or it cannot be used.
+
+    Raises:
+        EntityCommandError: the tree names several and ``--namespace`` chose none
+            (as ``config check-subjects``): a folder name would be read with one
+            of them at random.
+    """
+    from murineshiftwork.config import ConfigError
+
+    from murineshiftwork.logic.run_v3 import (
+        RunV3Error,
+        SeveralNamespacesError,
+        tree_namespace,
+    )
+
     try:
-        return subject_namespace(config, given)
-    except EntityCommandError as exc:
+        return tree_namespace(config, given)
+    except SeveralNamespacesError as exc:
+        raise EntityCommandError(str(exc)) from None
+    except (RunV3Error, ConfigError) as exc:
         print(f"note: no folder names: {exc}", file=sys.stderr)
         return None
 

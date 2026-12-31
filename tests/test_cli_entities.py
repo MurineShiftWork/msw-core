@@ -400,6 +400,39 @@ def test_check_subjects_uses_the_namespace_given_or_named(
     assert message.endswith("pass --namespace")
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["subject", "list"],
+        ["subject", "show", "-s", "s001"],
+        ["subject", "set-state", "-s", "s001", "-t", "task-a", "curriculum.x=1"],
+    ],
+    ids=lambda argv: argv[1],
+)
+def test_subject_commands_refuse_several_namespaces_without_one_given(
+    tree: Path, tmp_path: Path, caplog, capsys, argv: list[str]
+) -> None:
+    (tree / "namespaces").mkdir()
+    (tree / "namespaces" / "minimal.yaml").write_text(MINIMAL, encoding="utf-8")
+    setup = tree / "setups" / "setup-a.yaml"
+    setup.write_text(
+        setup.read_text().replace(
+            "machine: rig-a",
+            "machine: rig-a\n    namespace: ../namespaces/minimal.yaml",
+        ),
+        encoding="utf-8",
+    )
+    before = _snapshot(tree)
+    message = _refused([*argv, "-cd", str(tree)], caplog)
+    assert message.startswith("msw subject refused: the tree names several namespaces")
+    assert message.endswith("pass --namespace")
+    assert _snapshot(tree) == before
+    if argv[1] != "set-state":
+        spec = tree / "namespaces" / "minimal.yaml"
+        run_cli([*argv, "--namespace", str(spec), "-cd", str(tree)])
+        assert "s001" in capsys.readouterr().out
+
+
 def test_subject_commands_take_a_namespace(tree: Path, tmp_path: Path, capsys) -> None:
     spec = tmp_path / "minimal.yaml"
     spec.write_text(MINIMAL, encoding="utf-8")
