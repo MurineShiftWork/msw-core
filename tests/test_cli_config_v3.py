@@ -392,3 +392,28 @@ def test_a_bundle_names_each_part_that_differs() -> None:
     check_run(made, {**made, "mode": None})
     with pytest.raises(BundleError, match="setup 'setup-b' .*task 'task-b'"):
         check_run(made, {**made, "setup": "setup-b", "task": "task-b"})
+
+
+def test_a_bundle_is_written_into_a_new_folder(tree: Path, tmp_path: Path) -> None:
+    out = tmp_path / "new" / "deeper" / "run.bundle.yaml"
+    run_cli(
+        ["config", "bundle", "-cd", str(tree), "--setup", "setup-a", "-t", "task-a",
+         "-s", "s001", "-o", str(out)]
+    )  # fmt: skip
+    assert out.is_file()
+
+
+def test_a_bundle_that_cannot_be_written_is_refused_in_one_line(
+    tree: Path, tmp_path: Path, caplog
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    out = blocker / "run.bundle.yaml"  # a folder where a file is
+    with caplog.at_level(logging.ERROR):
+        assert _exit(
+            ["config", "bundle", "-cd", str(tree), "--setup", "setup-a", "-t",
+             "task-a", "-s", "s001", "-o", str(out)]
+        ) == 1  # fmt: skip
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert record.exc_info is None and "\n" not in record.getMessage()
+    assert f"{out}: cannot write the bundle" in record.getMessage()
