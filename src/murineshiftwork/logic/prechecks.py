@@ -32,6 +32,10 @@ checks for a setup without starting a run, and ``msw doctor`` runs it for a setu
 - **Data dir** (``paths.data`` or ``-o``): created, write-tested, and its free
   space read: below :data:`MIN_FREE_GB` is a failure, below :data:`WARN_FREE_GB` a
   warning.
+- **Reward substance**: a port of a task run whose liquid is not its valve
+  calibration's substance is an optional ``warn`` row, so ``run.json`` records it
+  (:attr:`~murineshiftwork.logic.bind.BoundRun.substance_mismatches`); it never
+  refuses the run.
 - **Secrets**: each secret the run uses, with where it was found. Bind already
   refuses a run with a missing secret; the rows name the source.
 
@@ -266,6 +270,17 @@ def plan_checks(plan: PrecheckPlan) -> list[Check]:
                 True,
                 partial(_data_dir, plan.data_dir),
                 DATA_DIR_TIMEOUT_S,
+            )
+        )
+    # provenance, not a gate: run.json records the port whose liquid differs
+    for line in getattr(bound, "substance_mismatches", ()) or ():
+        checks.append(
+            Check(
+                line.partition(":")[0],
+                "calibration substance",
+                False,
+                _fixed(WARN, line),
+                1.0,
             )
         )
     for name, source in sorted((bound.secrets or {}).items()):

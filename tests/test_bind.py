@@ -422,23 +422,26 @@ def test_parse_host_set() -> None:
     }
 
 
-def test_a_port_rewarding_another_substance_than_its_valve_calibration_is_refused(
+_MISMATCH = (
+    "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
+    "the volumes follow that calibration"
+)
+
+
+def test_a_task_run_whose_port_rewards_another_substance_warns(
     tmp_path: Path,
 ) -> None:
     machine = _machine()
     machine["boxes"]["box"]["ports"][1]["reward"]["substance"] = "sucrose"
-    with pytest.raises(BindError) as info:
-        bind(_run(_tree(tmp_path, machine)), _host(), simulate=True, claims=CLAIMS)
-    assert info.value.problems == [
-        "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
-        "recalibrate the valve with that substance"
-    ]
+    bound = bind(_run(_tree(tmp_path, machine)), _host(), simulate=True, claims=CLAIMS)
+    assert bound.substance_mismatches == (_MISMATCH,)
+    assert _MISMATCH in bound.warnings
 
 
 @pytest.mark.parametrize(
-    "procedure", ["calibrate_liquid_static", "calibrate_liquid_dynamic"]
+    "procedure", ["calibrate_liquid_static", "calibrate_liquid_dynamic", "flush"]
 )
-def test_a_liquid_calibration_binds_with_a_substance_mismatch_and_warns(
+def test_a_procedure_is_not_compared_for_substance(
     tmp_path: Path, procedure: str
 ) -> None:
     machine = _machine()
@@ -452,27 +455,27 @@ def test_a_liquid_calibration_binds_with_a_substance_mismatch_and_warns(
         claims=CLAIMS,
     ).run
     bound = bind(run, _host(), simulate=True, claims=CLAIMS)
-    assert (
-        "port 1: rewards 'sucrose', but valve 1 was calibrated with 'water'; "
-        "recalibrate the valve with that substance"
-    ) in bound.warnings
+    assert bound.substance_mismatches == ()
+    assert not any("rewards 'sucrose'" in w for w in bound.warnings)
 
 
-def test_another_procedure_with_a_substance_mismatch_is_refused(
+def test_a_check_run_and_a_calibration_task_are_not_compared_for_substance(
     tmp_path: Path,
 ) -> None:
     machine = _machine()
     machine["boxes"]["box"]["ports"][1]["reward"]["substance"] = "sucrose"
     document = load_config(_tree(tmp_path, machine), claims=CLAIMS).document
-    run = resolve(
+    check = resolve(document, RunRequest.check_run("s"), claims=CLAIMS).run
+    assert bind(check, _host(), simulate=True, claims=CLAIMS).substance_mismatches == ()
+    calibration = resolve(
         document,
-        RunRequest.procedure_run("s", "flush"),
+        RunRequest.session("s", "s001", "_calibration_x"),
         package_defaults={},
-        known_procedures=["flush"],
+        known_tasks=["_calibration_x"],
         claims=CLAIMS,
     ).run
-    with pytest.raises(BindError, match="calibrated with 'water'"):
-        bind(run, _host(), simulate=True, claims=CLAIMS)
+    bound = bind(calibration, _host(), simulate=True, claims=CLAIMS)
+    assert bound.substance_mismatches == ()
 
 
 # ------------------------------------------------------------------ camera agents

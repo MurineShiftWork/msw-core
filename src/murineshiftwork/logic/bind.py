@@ -35,10 +35,14 @@ this host's file (``~/.msw-machine.yaml``) to it and derives what execution need
 7. **Secrets.** Every ``{secret: name}`` is filled from this host (host file
    definition, ``MSW_SECRET_<NAME>``, ``~/.msw-secrets/<name>``). A missing secret
    refuses the run. Values are never written to the record.
-8. **Derived.** A liquid-reward port whose valve was calibrated with another
-   substance is refused, except in a liquid calibration procedure
-   (:data:`VALVE_CALIBRATIONS`): it measures the valve with the port's substance and
-   replaces that calibration, so it is the way out and only warns. A procedure's valve list (``procedures.<p>.valves``: a
+8. **Derived.** A port's reward substance is provenance: it records which liquid
+   the run used, so the data can be read later; it never refuses a run. A task run
+   whose liquid-reward port names another substance than its valve's calibration
+   warns in one line per port (:attr:`BoundRun.substance_mismatches`; the run's
+   prechecks record it in ``run.json``). Procedures (flush, the liquid
+   calibrations), calibration tasks and setup check runs (``msw action``
+   valve_pulse and valve_flush, ``msw hardware check``) are not compared: they prime
+   or measure the lines, whatever the config says is in them. A procedure's valve list (``procedures.<p>.valves``: a
    flush preset's, or ``-ts VALVE_NUMBERS``) naming a valve the box does not declare
    is refused (:func:`undeclared_valves`): that valve may be an air line or not
    connected at all. Valve fits per calibrated valve, with their age against the
@@ -80,6 +84,8 @@ VALVE_CALIBRATIONS: Final = frozenset(
     {"calibrate_liquid_static", "calibrate_liquid_dynamic"}
 )
 """Procedures that measure valve calibrations with the port's reward substance."""
+CALIBRATION_TASK_PREFIX: Final = "_calibration"
+"""Tasks named so calibrate the rig; their runs are not compared for substance."""
 """Host service of the camera agents: ``<agent>: {url}`` and ``token``."""
 CAMERA_AGENTS_TOKEN: Final = "token"
 SECRETS_OF_CAMERAS: Final = "cameras"
@@ -249,6 +255,8 @@ class BoundRun:
         endpoints: each host key that supplied an endpoint (``services.<s>.url``,
             ``services.camera_agents.<agent>.url``) to its origin (``host file``
             or ``cli:--host-set``).
+        substance_mismatches: one line per liquid-reward port whose substance is
+            not its valve calibration's, for a task run (also in ``warnings``).
     """
 
     run: Any
@@ -267,6 +275,7 @@ class BoundRun:
     host_set: dict[str, str] = field(default_factory=dict)
     camera_agents: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     endpoints: dict[str, str] = field(default_factory=dict)
+    substance_mismatches: tuple[str, ...] = ()
     _filled: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def with_camera_agents(self, groups: list[Any]) -> list[Any]:
@@ -540,8 +549,8 @@ def bind(
     # 8. derived
     boxes = thaw(run.boxes)
     box = boxes.get(thaw(run.uses).get("box"), {}) if run.uses.get("box") else {}
-    procedure = getattr(run.procedure, "name", None) if run.procedure else None
-    _substances(box, warnings if procedure in VALVE_CALIBRATIONS else problems)
+    substances = tuple(_substances(box)) if _compares_substance(run) else ()
+    warnings += substances
     problems += undeclared_valves(run)
     valves = _valves(box, settings, now, problems, warnings)
     stage = _stage(thaw(run.uses), devices, problems)
@@ -561,6 +570,7 @@ def bind(
         stage=stage,
         secrets=secrets,
         warnings=tuple(warnings),
+        substance_mismatches=substances,
         simulated=simulate,
         host_set={key: HOST_SET_ORIGIN for key in set_values},
         camera_agents=camera_agents,
@@ -975,10 +985,17 @@ def _valves_source(run: Any, procedure: str) -> str:
     return origin or str(getattr(source, "level", "") or "unknown source")
 
 
-def _substances(box: Mapping[str, Any], problems: list[str]) -> None:
-    """A liquid-reward port's substance must be the one its valve was calibrated
-    with: a calibration is a volume per open time of that liquid only. Each
-    mismatch goes to ``problems`` (the run's refusals, or a calibration's warnings)."""
+def _compares_substance(run: Any) -> bool:
+    """Whether a run's ports are compared with their valve calibrations' substance:
+    a task run, not a calibration task, a procedure or a setup check run."""
+    task = getattr(run.task, "name", None) if run.task else None
+    return bool(task) and not str(task).startswith(CALIBRATION_TASK_PREFIX)
+
+
+def _substances(box: Mapping[str, Any]) -> list[str]:
+    """One line per liquid-reward port whose substance is not the one its valve was
+    calibrated with (a calibration is a volume per open time of that liquid)."""
+    out = []
     valves = {str(n): v for n, v in (box.get("valves") or {}).items()}
     for number, port in sorted((box.get("ports") or {}).items(), key=_int_key):
         reward = (port or {}).get("reward") or {}
@@ -986,11 +1003,12 @@ def _substances(box: Mapping[str, Any], problems: list[str]) -> None:
             continue
         cal = (valves.get(str(number)) or {}).get("calibration") or {}
         if cal.get("substance") and cal["substance"] != reward["substance"]:
-            problems.append(
+            out.append(
                 f"port {number}: rewards {reward['substance']!r}, but valve "
-                f"{number} was calibrated with {cal['substance']!r}; recalibrate "
-                "the valve with that substance"
+                f"{number} was calibrated with {cal['substance']!r}; the volumes "
+                "follow that calibration"
             )
+    return out
 
 
 def _int_key(item: tuple[Any, Any]) -> int:
