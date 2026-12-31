@@ -85,3 +85,15 @@ def test_the_hooks_see_a_simulated_run(tmp_path, monkeypatch):
         )
         with tp:
             assert tp._hook_ctx.simulate is simulate
+
+
+def test_a_simulated_run_hands_hooks_its_services_only_with_push():
+    from types import SimpleNamespace
+
+    from murineshiftwork.logic.task_process import hook_services
+
+    services = {"labwatch": {"url": "http://127.0.0.1:9"}}
+    bound = SimpleNamespace(services=services)
+    assert hook_services(SimpleNamespace(bound=bound, reach_services=False)) == {}
+    assert hook_services(SimpleNamespace(bound=bound, reach_services=True)) == services
+    assert hook_services(None) == {}

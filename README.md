@@ -14,7 +14,7 @@ Part of the [MurineShiftWork](https://github.com/MurineShiftWork) namespace pack
 
 ```sh
 msw run --setup <setup> -s <subject> -t <task> [--mode MODE] [-cd DIR] [-f FILE ...]
-        [-ts KEY=VALUE ...] [--meta KEY=VALUE ...] [--simulate]
+        [-ts KEY=VALUE ...] [--meta KEY=VALUE ...] [--simulate [--push]]
 ```
 
 **Config.** A run reads a schema 3 config: the config tree (`-cd DIR`, else the host
@@ -107,9 +107,9 @@ run uses is found. A required check that fails refuses the run in one line
 (`--debug` runs anyway, with a warning); an optional one warns: a service such as
 labwatch, Open Ephys when the run does not attach, a camera under `camera_failure:
 continue`. `run.json` records the table as `prechecks`, outside the payload hash.
-Under `--simulate` the devices, the sound device, the cameras and a host attach pass
-as `simulated` without being opened. `msw hardware check` runs the same checks
-without a run.
+Under `--simulate` the devices, the sound device, the cameras, a host attach and the
+services pass as `simulated` without being opened or contacted. `msw hardware check`
+runs the same checks without a run.
 
 **`--simulate`** opens no hardware, the sound device included (cues are not
 played): every device the task requires
@@ -118,7 +118,11 @@ starts and `CameraSession` refuses real camera backends; a `Stimulation` that
 connects its own PulsePal gets a `SimPulsePal`. A task that asks for video gets a
 simulated `CameraSession` from `CameraSession.from_run`: it lists one stand-in
 `with_video` group, so a task that requires a camera runs, but starts and records
-nothing; the log says video recording is off.
+nothing; the log says video recording is off. A simulated run contacts no service:
+no Open Ephys status, no LabWatch connect, and its hooks get no services, so the
+session is not pushed. `--push` opts a simulated run into its services (not Open
+Ephys): the connect check runs and the hooks push the session, which the record marks
+as simulated.
 
 **`record_video: false`** starts no `with_video` camera group and gives the
 deprecated `make_camera_client` no camera config; `record: always` groups still run.

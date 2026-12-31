@@ -117,6 +117,9 @@ class PreparedRun:
     prechecks: Any = None
     """The run's prechecks (:class:`~murineshiftwork.logic.prechecks.PrecheckReport`),
     recorded in ``run.json``."""
+    reach_services: bool = True
+    """Whether the run's hooks get the machine's services (a LabWatch push): a
+    simulated run reaches none unless ``--push``."""
 
 
 def data_dir(bound: Any, out_path: str = "") -> tuple[str, str]:

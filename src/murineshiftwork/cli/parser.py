@@ -301,8 +301,9 @@ def _add_dev_args(parser):
         default=False,
         help=(
             "Hardware-free run: stand-in Bpod and devices, no cameras, no sound "
-            "device, no host acquisition attach; ports need not exist. The state "
-            "updates are recorded, never applied"
+            "device, no host acquisition attach, no service contacted (no Open "
+            "Ephys status, no LabWatch connect or session push); ports need not "
+            "exist. The state updates are recorded, never applied"
         ),
     )
 
@@ -591,6 +592,20 @@ REMOVED_RUN_FLAGS = {
 }
 
 
+def _add_push_arg(parser):
+    parser.add_argument(
+        "--push",
+        dest="push",
+        action="store_true",
+        default=False,
+        help=(
+            "With --simulate: reach the machine's services as a real run does "
+            "(the LabWatch connect check and the session push, marked simulated); "
+            "Open Ephys is still not contacted"
+        ),
+    )
+
+
 def make_subparser_run(sub_parsers):
     examples = dedent(
         f"""Examples:
@@ -649,6 +664,7 @@ Available tasks:
     _add_task_mode_args(p)
     _add_meta_args(p)
     _add_dev_args(p)
+    _add_push_arg(p)
     p.set_defaults(func=run_task, **_RUN_INTERNAL_DEFAULTS)
 
 
