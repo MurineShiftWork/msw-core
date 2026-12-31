@@ -34,6 +34,7 @@ start.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -186,8 +187,13 @@ def validate(
     document = bridge.document
     if setup and setup not in document.setups:
         out.add(f"no setup {setup!r} in the config")
-    if subject:  # its key, folder name or an alias
-        key = bridge.subject_key(subject)
+    if subject:
+        # its key, folder name (under the namespace of a setup) or an alias
+        key = None
+        known = [setup] if setup in document.setups else sorted(document.setups)
+        for name in known:
+            with contextlib.suppress(ConfigError):  # the check run reports it
+                key = key or bridge.subject_key(subject, name)
         if key is None:
             out.add(f"no subject {subject!r} in the config")
         subject = key or subject
@@ -359,14 +365,28 @@ def run_config_show(
             source.level == "run" and not pointer.startswith("/settings/")
         ):
             continue  # the run's own bookkeeping (ids, names), not a config value
+        if pointer.startswith("/namespace/content/"):
+            continue  # the spec itself: named once, below
         if prefix and not (dotted == prefix or dotted.startswith(prefix + ".")):
             continue
         rows.append((dotted, _value_at(data, pointer), source))
+    ns = run.namespace
+    ns_from = run.provenance.get("/namespace/ref")
     if as_json:
         print(
             json.dumps(
                 {
                     "config_schema": schema_text(run.config_schema_minor),
+                    "namespace": None
+                    if ns is None
+                    else {
+                        "ref": ns.ref,
+                        "name": ns.name,
+                        "version": ns.version,
+                        "source": ns.source,
+                        "sha256": ns.sha256,
+                        "from": _origin(ns_from) if ns_from else None,
+                    },
                     "values": [
                         {
                             "key": dotted,
@@ -400,6 +420,12 @@ def run_config_show(
     if task_mode:
         print(f"mode {task_mode}")
     print(f"config schema {schema_text(run.config_schema_minor)}")
+    if ns is not None:
+        where = f" [{_origin(ns_from)}]" if ns_from else ""
+        print(
+            f"namespace {ns.name}@{ns.version}: {ns.ref!r}{where}, {ns.source}, "
+            f"sha256 {ns.sha256}"
+        )
     width = min(max((len(d) for d, _, _ in rows), default=0), 60)
     for dotted, value, source in rows:
         shown = json.dumps(value, default=str)

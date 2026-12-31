@@ -20,6 +20,7 @@ FILES = {
 schema_version: 3
 machines:
   rig-a:
+    namespace: msw
     devices:
       bpod: {type: bpod, port: COM1}
     boxes:
@@ -344,3 +345,11 @@ def test_a_bundle_keeps_windows_line_ends(tree: Path, tmp_path: Path) -> None:
         from_bundle.bridge.resolution(combo).run.payload_sha256
         == from_tree.bridge.resolution(combo).run.payload_sha256
     )
+
+
+def test_show_names_the_namespace_and_where(tree: Path, capsys) -> None:
+    run_cli(["config", "show", "-cd", str(tree), "--setup", "setup-a"])
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.startswith("namespace "))
+    assert line.startswith("namespace msw@4.4: 'msw' [machine machines/rig-a.yaml:")
+    assert "builtin:msw, sha256 " in line

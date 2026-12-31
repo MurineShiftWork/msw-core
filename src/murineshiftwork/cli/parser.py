@@ -528,6 +528,15 @@ def make_subparser_subject(sub_parsers):
         metavar="NAME=VALUE",
         help="new: an identity field the namespace declares (repeatable)",
     )
+    p.add_argument(
+        "--namespace",
+        type=str,
+        default="",
+        metavar="REF",
+        help="Namespace whose folder names the subject commands use: a built-in "
+        "name (msw) or a spec file; default: the one the tree's machines and "
+        "setups name",
+    )
     p.add_argument("--project", type=str, default="", help="new: project")
     p.add_argument("--experiment", type=str, default="", help="new: experiment")
     p.add_argument("--comment", type=str, default="", help="new: comment")
@@ -1078,6 +1087,13 @@ def make_subparser_config(sub_parsers):
         help="Also migrate the subject files in DIR (retired subjects), for checks",
     )
     pmg.add_argument(
+        "--namespace",
+        default="msw",
+        metavar="NAME",
+        help="Built-in namespace written on every machine; its subject rule splits "
+        "the v2 subject names (default: msw)",
+    )
+    pmg.add_argument(
         "--allow-dirty",
         action="store_true",
         dest="allow_dirty",
@@ -1186,7 +1202,10 @@ def make_subparser_config(sub_parsers):
         description=dedent(
             """\
             A subject is keyed by its subject id; its folder name is built from
-            the key and the identity fields by the namespace in use. For each
+            the key and the identity fields by a namespace: --namespace, else the
+            one the config's machines and setups name (several: give
+            --namespace). A subject that builds no name under it is a mismatch.
+            For each
             source given, every subject name in it (a folder name) must be built
             by a subject of the config. A name the namespace splits into a key of
             the config, or whose subject id migrate kept, but that the subject
@@ -1215,6 +1234,13 @@ def make_subparser_config(sub_parsers):
         dest="data_dir",
         metavar="DIR",
         help="A data directory (its subject folders are listed, nothing is read)",
+    )
+    pcs.add_argument(
+        "--namespace",
+        default="",
+        metavar="REF",
+        help="Namespace that builds the folder names: a built-in name (msw) or a "
+        "spec file; default: the one the tree's machines and setups name",
     )
     pcs.set_defaults(func=run_config_check_subjects)
 
@@ -1389,7 +1415,9 @@ def make_subparser_doctor(sub_parsers):
             and msw plugin versions, every msw entry point loads, task extras whose
             packages are missing, the host file, the schema 3 config (read as msw
             run reads it: -cd or the host file's paths.config, and -f), the host's
-            machine in it, every secret referenced is defined on this host, and
+            machine in it, the namespace its runs use (the setup's, else its
+            machine's) and where it is named, every secret referenced is defined
+            on this host, and
             msw-open-ephys when the machine declares an openephys service.
 
             With --setup (unless --skip-hardware): 'msw hardware check' of the

@@ -768,6 +768,7 @@ _PACKAGE_ONLY_TREE = {
 schema_version: 3
 machines:
   rig-a:
+    namespace: msw
     devices:
       bpod: {type: bpod, port: COM1}
     boxes:

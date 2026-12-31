@@ -36,11 +36,23 @@ msw`). Files of a tree may declare different minors: the run records the highest
 **Subject.** `-s` names the subject by its key in the config
 (`subjects.<subject_id>`), by its folder name, or by one of its `identity.aliases`;
 each selects one subject, and an unknown name is refused with the nearest one. The
-folder name is built from the key and the identity fields the namespace in use
-declares (`seq001` with `animal_id: m0001`, `tag_id: '001'` builds `seq001_m0001_001`);
-it is never stored. The session is written under the folder name, tasks receive it as
-`subject`, and the session YAML records the key and fields as `process.subject_ids`.
-State is recorded under the key (`state/<subject_id>.yaml`).
+folder name is built from the key and the identity fields the run's namespace
+declares (`seq001` with `animal_id: m0001`, `tag_id: '001'` builds `seq001_m0001_001`
+under the built-in `msw` namespace); it is never stored. The session is written under
+the folder name, tasks receive it as `subject`, and the session YAML records the key
+and fields as `process.subject_ids`. State is recorded under the key
+(`state/<subject_id>.yaml`).
+
+**Namespace.** The setup or its machine names the namespace that builds the run's
+folder names and checks its subject: `setups.<s>.namespace`, else
+`machines.<m>.namespace`, a built-in name (`msw`, `msw@4.4`) or a spec file relative
+to the file that names it. A later `-f` file or bundle replaces it (the start summary
+lists it with the essential overrides). A run whose setup and machine name none is
+refused, as is a malformed spec, in one line. The subject is checked against the
+namespace before the run resolves; the run carries the spec, `run.json` holds it
+(`resolved.namespace`) and the session YAML records its name, version, source and
+sha256 (`process.namespace`). A bundle carries the spec: a spec file as an entry, a
+built-in one as `namespace`, so the executing host builds the folders with it.
 
 **Host.** Paths, service endpoints and secrets come from the host file
 (`MSW_MACHINE_CONFIG`, else `~/.msw-machine.yaml`); `--host-set KEY=VALUE` sets one
@@ -267,7 +279,8 @@ its state updates instead of writing them. It is refused with `-cd` or other `-f
 files. The mode and `-ts` stay arguments of the run.
 
 ```sh
-msw config check-subjects [--v2 DIR] [--golden DIR] [--data DIR] [-cd DIR] [-f FILE ...]
+msw config check-subjects [--v2 DIR] [--golden DIR] [--data DIR] [--namespace REF]
+        [-cd DIR] [-f FILE ...]
 ```
 
 `check-subjects` checks that every subject builds the folder name it had: for each
@@ -275,8 +288,10 @@ source given (a v2 tree's subject files, a v2 resolved-settings baseline, the fo
 of a data directory, listed and not read), each name must be the folder name a
 subject of the config builds. A name the namespace splits into a key of the config,
 or whose subject `id` migrate kept, that the subject does not build is a mismatch
-(exit `1`); any other name (archived subjects, test folders) is counted as not in the
-tree.
+(exit `1`), as is a subject that builds no name; any other name (archived subjects,
+test folders) is counted as not in the tree. It runs no setup, so the namespace is
+`--namespace` (a built-in name or a spec file), else the one the config's machines
+and setups name; a config naming several needs `--namespace`.
 
 `msw config upgrade`, `msw config migrate-subjects` and `msw configs` worked on the v2
 layout only and are retired: each prints one line pointing to `msw config migrate`.
@@ -322,7 +337,11 @@ The writers change the config tree only, never the host file or an `-f` file:
 `subjects/<subject_id>.yaml`) after loading the tree with it (and, for a setup,
 resolving its check run), so a file that would not load is not written. A new subject
 takes its identity fields from `--field NAME=VALUE`, or from a folder name given as
-`-s`, which the namespace rule splits into the key and the fields. `subject set-state` changes a subject's state the
+`-s`, which the namespace rule splits into the key and the fields; the subject is
+checked against the namespace before it is written. The subject commands run no
+setup: their namespace is `--namespace`, else the one the tree's machines and setups
+name (several: folder names are not shown or looked up until `--namespace` is given).
+`subject set-state` changes a subject's state the
 way a run with `--state-to tree` does: updates based on the subject's state revision,
 applied under `state/.lock` to the `state/` file holding the subject; KEY is a dotted
 path in the task's state (`curriculum.levels.default.level=4`), and a block that holds
@@ -338,9 +357,10 @@ substance, so migrate labels it with its port's reward substance and marks it
 `provenance: {source: migrated}`; `--update` relabels such a calibration when the map's
 port line names another substance. A calibration a run measured (`source: procedure`)
 or one entered by hand (`manual`) keeps its substance.
-Migrate keys each subject by its subject id: the namespace rule splits the v2 name
-(the folder name) into the key and the identity fields and must build the name back,
-otherwise the subject is refused; the subject's `id` stays the one derived from the v2
+Migrate writes `namespace: msw` on every machine (`--namespace NAME` for another
+built-in) and keys each subject by its subject id: that namespace's rule splits the
+v2 name (the folder name) into the key and the identity fields and must build the
+name back, otherwise the subject is refused; the subject's `id` stays the one derived from the v2
 name. `--update` moves state a tree holds under a v2 name to
 `state/<subject_id>.yaml`, content unchanged.
 
@@ -400,7 +420,9 @@ distributions registering `msw.*` entry points, with versions; every `msw.*` ent
 point loads; the extras of each task package whose packages are missing (`qt`, `rce`,
 ...: a task using one aborts at start); the host file readable and valid; the schema 3
 config, read as `msw run` reads it, loads (with its schema version) and holds the host's machine (and the
-setup's, which must be this host's); every `{secret: <name>}` the host file and the
+setup's, which must be this host's); the namespace the setup's runs use (the setup's,
+else its machine's; without `--setup` the host machine's) and where it is named, a
+run naming none failing; every `{secret: <name>}` the host file and the
 machine reference is defined on this host, and a defined secret nothing references
 warns; msw-open-ephys installed when the machine declares an `openephys` service.
 With `--setup`, unless `--skip-hardware`, it then runs `msw hardware check` of the

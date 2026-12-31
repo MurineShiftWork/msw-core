@@ -300,6 +300,25 @@ class V3Config:
         )
         self.state_dirty = state_dirty(self.root) if self.root else None
 
+    def namespace(self, setup: str) -> Any:
+        """The namespace a run of ``setup`` uses (``config.layered_resolve.
+        NamespaceChoice``): the setup's, else its machine's.
+
+        Raises:
+            RunV3Error: the setup is not in the config.
+            ConfigError: neither names one, or it cannot be used; one line.
+        """
+        from murineshiftwork.config.layered_resolve import run_namespace
+
+        if setup not in self.bridge.document.setups:
+            raise RunV3Error(f"no setup {setup!r} in the config")
+        return run_namespace(
+            self.bridge.loaded,
+            setup,
+            load_reference=self.bridge.load_reference,
+            builtins=getattr(self.bridge, "namespaces", None),
+        )
+
     @classmethod
     def from_source(cls, source: Any, task_dirs: Sequence[str | Path] = ()) -> V3Config:
         """The config of a :class:`~murineshiftwork.logic.config_source.ConfigSource`."""
@@ -354,6 +373,8 @@ class V3Config:
             loaded=loaded,
             load_reference=bundle_reference_loader(loaded.references or {}),
         )
+        # a built-in namespace resolves to the spec the bundle carries
+        self.bridge.namespaces = bundle.namespaces
         self.state_dirty = None
         return self
 
@@ -605,6 +626,8 @@ def check_run_kw(bridge: Any) -> dict[str, Any]:
     }
     if bridge.load_reference is not None:
         kw["load_reference"] = bridge.load_reference
+    if getattr(bridge, "namespaces", None):
+        kw["namespaces"] = bridge.namespaces
     return kw
 
 
@@ -1086,6 +1109,12 @@ def summary_lines(prepared: PreparedRun) -> list[str]:
         f"state: from {prepared.state_source or 'none'}; written to "
         f"{prepared.state_write or '-'} ({prepared.state_write_from or '-'})",
     ]
+    ns = getattr(run, "namespace", None)
+    if ns is not None:
+        lines.append(
+            f"namespace: {ns.name}@{ns.version} ({ns.ref!r}, {ns.source}, "
+            f"sha256 {ns.sha256[:12]})"
+        )
     if prepared.request.sets:
         lines.append(f"-ts: {' '.join(prepared.request.sets)}")
     if prepared.overrides:
@@ -1094,37 +1123,99 @@ def summary_lines(prepared: PreparedRun) -> list[str]:
     return lines
 
 
-def subject_of_run(config: V3Config, name: str) -> Any:
-    """The subject ``msw run -s`` names: its key, its folder name or an alias
-    (``config.SubjectMatch``); prints which subject a folder name or alias is.
+def subject_of_run(config: V3Config, name: str, namespace: Any) -> Any:
+    """The subject ``msw run -s`` names: its key, its folder name under the run's
+    ``namespace`` or an alias (``config.SubjectMatch``); prints which subject a
+    folder name or alias is.
 
     Raises:
-        UnknownNameError: no subject answers to ``name`` (names the nearest).
+        UnknownNameError: no subject answers to ``name`` (names the nearest), or
+            two do.
     """
     from murineshiftwork.config import find_subject
 
-    match = find_subject(config.bridge.document.subjects, name)
+    match = find_subject(config.bridge.document.subjects, name, namespace)
     if match.kind != "key":
         print(f"{name} is subject {match.key} ({match.kind}); folder {match.folder}")
     return match
 
 
-def subject_ids(config: V3Config, key: str) -> dict[str, str]:
-    """The subject's ids as the namespace in use names them: the key under the
+def subject_ids(config: V3Config, key: str, namespace: Any) -> dict[str, str]:
+    """The subject's ids as ``namespace`` names them: the key under the
     namespace's key field, and each identity field its folder name is built from.
     Empty for a test subject."""
-    from murineshiftwork.namespace.paths import subject_dir_rule
-
     if key.startswith("_"):
         return {}
-    rule = subject_dir_rule()
     identity = config.bridge.document.subjects[key].identity
-    ids = {rule.key or "subject_id": key}
-    for name in rule.fields:
-        value = getattr(identity, name, None)
-        if value is not None:
-            ids[name] = str(value)
-    return ids
+    return namespace.subject_ids(key, identity.fields())
+
+
+def namespace_of_run(run: Any) -> Any:
+    """The :class:`~murineshiftwork.namespace.Namespace` a resolved run carries:
+    exactly the spec it was resolved with, whatever this host ships."""
+    from murineshiftwork.config.frozen import thaw
+    from murineshiftwork.namespace import Namespace
+
+    ns = run.namespace
+    return Namespace.from_content(thaw(ns.content), source=ns.source, name=ns.name)
+
+
+def tree_namespace(config: V3Config, given: str = "") -> Any:
+    """The namespace of a command that has no setup (subject commands,
+    ``check-subjects``): ``given`` (``--namespace``: a built-in name or a spec file
+    path), else the one namespace the tree's machines and setups name.
+
+    Raises:
+        RunV3Error: none is named, or several are; one line.
+        ConfigError: the reference or spec cannot be used.
+    """
+    from murineshiftwork.config.layered_resolve import owner_namespace
+    from murineshiftwork.config.resolve import read_reference_file
+    from murineshiftwork.namespace import (
+        NamespaceError,
+        is_file_reference,
+        load_namespace,
+    )
+
+    if given:
+        path = Path(given).resolve()
+        try:
+            return load_namespace(
+                given,
+                read=(lambda _: read_reference_file(path, given))
+                if is_file_reference(given)
+                else None,
+                recorded=str(path) if is_file_reference(given) else None,
+            )
+        except NamespaceError as exc:
+            raise RunV3Error(f"--namespace: {exc}") from None
+    loaded = config.bridge.loaded
+    found: dict[str, list[str]] = {}
+    spec: dict[str, Any] = {}
+    for section in ("machines", "setups"):
+        for name in getattr(config.bridge.document, section):
+            choice = owner_namespace(
+                loaded,
+                section,
+                name,
+                load_reference=config.bridge.load_reference,
+                builtins=getattr(config.bridge, "namespaces", None),
+            )
+            if choice is None:
+                continue
+            ns = choice.namespace
+            found.setdefault(ns.sha256, []).append(f"{section}.{name}")
+            spec[ns.sha256] = ns
+    if not found:
+        raise RunV3Error("no machine or setup names a namespace; pass --namespace")
+    if len(found) > 1:
+        names = "; ".join(
+            f"{spec[sha].label}: {', '.join(owners)}" for sha, owners in found.items()
+        )
+        raise RunV3Error(
+            f"the tree names several namespaces ({names}); pass --namespace"
+        )
+    return next(iter(spec.values()))
 
 
 def print_run_summary(prepared: PreparedRun) -> None:

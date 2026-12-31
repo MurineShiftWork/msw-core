@@ -18,6 +18,7 @@ FILES = {
 schema_version: 3
 machines:
   rig-a:
+    namespace: msw
     devices:
       bpod: {type: bpod, port: COM1}
     boxes:
@@ -351,3 +352,62 @@ def test_check_subjects_compares_folder_names(
     assert _check_subjects(tree, "--data", str(data)) == 1
     err = capsys.readouterr().err
     assert "MISMATCH data: s001_m0001_008: subject s001 builds 's001_m0001_007'" in err
+
+
+MINIMAL = """\
+name: minimal
+version: '1.0'
+hierarchy: [subject, session, acquisition]
+levels:
+  subject: {template: '{subject}', regex: '(?P<subject>.+)'}
+  session: {template: '{subject}__{datetime}', regex: '(?P<subject>.+)__(?P<datetime>.+)'}
+  acquisition:
+    template: '{subject}__{datetime}__{acq_type}'
+    regex: '(?P<subject>.+)__(?P<datetime>.+)__(?P<acq_type>.+)'
+"""
+
+
+def test_check_subjects_uses_the_namespace_given_or_named(
+    tree: Path, tmp_path: Path, capsys, caplog
+) -> None:
+    data = tmp_path / "data"
+    (data / "s001").mkdir(parents=True)
+    spec = tmp_path / "minimal.yaml"
+    spec.write_text(MINIMAL, encoding="utf-8")
+    # the tree's machine names msw: s001 builds s001_m0001_007, not s001
+    assert _check_subjects(tree, "--data", str(data)) == 0
+    out = capsys.readouterr().out
+    assert "namespace: msw@4.4 (builtin:msw" in out
+    assert "data: 0 match, 0 mismatch, 1 not in the tree" in out
+    # the minimal namespace builds the key: a match
+    assert _check_subjects(tree, "--data", str(data), "--namespace", str(spec)) == 0
+    assert "data: 1 match, 0 mismatch" in capsys.readouterr().out
+    # a tree naming two namespaces needs --namespace
+    (tree / "namespaces").mkdir()
+    (tree / "namespaces" / "minimal.yaml").write_text(MINIMAL, encoding="utf-8")
+    setup = tree / "setups" / "setup-a.yaml"
+    setup.write_text(
+        setup.read_text().replace(
+            "machine: rig-a",
+            "machine: rig-a\n    namespace: ../namespaces/minimal.yaml",
+        ),
+        encoding="utf-8",
+    )
+    message = _refused(
+        ["config", "check-subjects", "-cd", str(tree), "--data", str(data)], caplog
+    )
+    assert "the tree names several namespaces" in message
+    assert message.endswith("pass --namespace")
+
+
+def test_subject_commands_take_a_namespace(tree: Path, tmp_path: Path, capsys) -> None:
+    spec = tmp_path / "minimal.yaml"
+    spec.write_text(MINIMAL, encoding="utf-8")
+    run_cli(
+        ["subject", "new", "-s", "mouse-1", "--namespace", str(spec), "-cd", str(tree)]
+    )
+    assert "(folder mouse-1)" in capsys.readouterr().out
+    run_cli(
+        ["subject", "show", "-s", "s001", "--namespace", str(spec), "-cd", str(tree)]
+    )
+    assert "folder s001\n" in capsys.readouterr().out

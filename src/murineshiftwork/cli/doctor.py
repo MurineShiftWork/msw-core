@@ -17,6 +17,9 @@ Checks, in order, each ``ok``, ``warn``, ``fail`` or ``skip``:
    file's ``paths.config``, ``-f``) loads; it names the config schema version
    (``3.<minor>``, the highest any file declares).
 7. ``machine``: the host's machine is in the config (and is the setup's).
+   ``namespace``: the namespace the setup's runs use (the setup's, else its
+   machine's), or without ``--setup`` the one the host's machine names, and where
+   it is named; a run naming none is refused, so none fails.
 8. ``secrets``: every ``{secret: <name>}`` the host file and the machine reference
    is defined on this host (host file, environment, or the secrets dir); a secret
    the host file defines and nothing references warns.
@@ -235,6 +238,36 @@ def check_machine(v3: Any, host: Any, setup: str) -> dict[str, Any]:
     return _check("machine", OK, f"{host.machine} is in the config")
 
 
+def check_namespace(v3: Any, host: Any, setup: str) -> dict[str, Any]:
+    """The namespace a run of ``setup`` uses, or the host machine's own."""
+    from murineshiftwork.config import ConfigError
+    from murineshiftwork.config.layered_resolve import owner_namespace
+
+    doc = v3.bridge.document
+    try:
+        if setup and setup in doc.setups:
+            choice = v3.namespace(setup)
+        elif not setup and host.machine in doc.machines:
+            choice = owner_namespace(
+                v3.bridge.loaded,
+                "machines",
+                host.machine,
+                load_reference=v3.bridge.load_reference,
+            )
+            if choice is None:
+                return _check(
+                    "namespace",
+                    WARN,
+                    f"machine {host.machine!r} names no namespace; a setup must "
+                    "(setups.<s>.namespace)",
+                )
+        else:
+            return _check("namespace", SKIP, "no setup or machine to read it from")
+    except ConfigError as exc:
+        return _check("namespace", FAIL, _line(exc))
+    return _check("namespace", OK, choice.describe())
+
+
 def _secret_names(value: Any) -> set[str]:
     from msw_plugin_api.secrets import secret_ref_name
 
@@ -351,6 +384,7 @@ def run_checks(
     machine = None
     if v3 is not None and host is not None:
         checks.append(check_machine(v3, host, setup))
+        checks.append(check_namespace(v3, host, setup))
         doc = v3.bridge.document
         name = doc.setups[setup].machine if setup in doc.setups else host.machine
         machine = doc.machines.get(name)

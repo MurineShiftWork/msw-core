@@ -10,6 +10,10 @@ nothing else, each part with the sha256 of its bytes:
   text}``, with the tree's labels (``machines/rig-a.yaml``, ``state/...``,
   ``cli:-f[0]:...``), and the files its devices reference (``kind: reference``);
 - ``aliases`` and ``map``: the migration's alias table and map;
+- ``namespace``: the namespace the run resolved with when the config names a
+  built-in one (a spec file is an entry like any referenced file): its reference
+  and the spec as JSON text, so the executing host builds folders with that spec
+  and not the one it ships;
 - ``source``: the tree's revision and whether it was dirty, which the run records.
 
 A run from a bundle loads exactly these texts (``load_bundle``; a text that does not
@@ -22,6 +26,7 @@ offline form of a request carrying its config.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -81,6 +86,12 @@ def make_bundle(config: Any, resolution: Any, run: dict[str, Any]) -> dict[str, 
     }
     if config.migrate["map"]:
         doc["map"] = _part(Path(config.migrate["map"]).read_bytes())
+    ns = resolution.run.namespace
+    if ns is not None and ns.source.startswith("builtin:"):
+        from murineshiftwork.config.frozen import thaw
+
+        text = json.dumps(thaw(ns.content), sort_keys=True, ensure_ascii=False)
+        doc["namespace"] = {"ref": ns.ref, **_part(text.encode("utf-8"))}
     doc["entries"] = entries
     return doc
 
@@ -107,6 +118,7 @@ class Bundle:
     aliases: bytes
     map_text: bytes
     source: Any
+    namespaces: dict[str, Any] | None = None
 
 
 def _checked(doc: dict[str, Any], key: str, where: Path) -> bytes:
@@ -137,10 +149,15 @@ def read_bundle(path: Path) -> Bundle:
     if not aliases:
         raise BundleError(f"{path}: no alias table")
     source = doc.get("source") or {}
+    namespaces = None
+    ns_text = _checked(doc, "namespace", path)
+    if ns_text:
+        namespaces = {str(doc["namespace"].get("ref")): json.loads(ns_text)}
     return Bundle(
         entries=list(doc.get("entries") or []),
         aliases=aliases,
         map_text=_checked(doc, "map", path),
+        namespaces=namespaces,
         source=RunSource(
             kind="bundle", revision=source.get("revision"), dirty=source.get("dirty")
         ),

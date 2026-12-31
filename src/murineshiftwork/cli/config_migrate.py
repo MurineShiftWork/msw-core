@@ -71,6 +71,7 @@ def run_config_migrate(
     extra_subjects: list[str] | None = None,
     allow_dirty: bool = False,
     show_notes: bool = False,
+    namespace: str = "msw",
     **kwargs: Any,
 ) -> None:
     """Handler for ``msw config migrate``."""
@@ -96,6 +97,7 @@ def run_config_migrate(
             aliases,
             allow_dirty=allow_dirty,
             extra_subjects=[Path(p) for p in extra_subjects or []],
+            namespace=namespace or "msw",
         )
     except (tree.MigrationError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -124,6 +126,7 @@ def run_config_migrate(
         f"subjects: {len(plan.subjects)}, {renamed} keyed by subject id "
         "(the v2 name is the folder name the namespace builds)"
     )
+    print(f"namespace: {namespace or 'msw'} on every machine")
     if plan.copies:
         print(f"copied: {len(plan.copies)} referenced files")
     print(f"notes: {len(plan.notes)}" + ("" if show_notes else " (--notes to list)"))

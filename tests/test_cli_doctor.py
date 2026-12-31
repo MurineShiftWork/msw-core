@@ -79,6 +79,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pty: str) -> SimpleName
         schema_version: 3
         machines:
           bench:
+            namespace: msw
             os: linux
             devices:
               bpod: {{type: bpod, port: {pty}}}
@@ -325,3 +326,17 @@ def test_doctor_runs_without_arguments(rig, capsys) -> None:
         run_cli(["doctor"])
     assert info.value.code == 0
     assert capsys.readouterr().out.rstrip().endswith("this host: 0 fail, 1 warn")
+
+
+def test_the_namespace_in_use_and_where_it_is_named(rig, capsys) -> None:
+    _, checks, _ = _report(capsys, "rig", skip_hardware=True)
+    assert checks["namespace"]["status"] == "ok"
+    assert checks["namespace"]["message"].startswith(
+        "msw@4.4 ('msw' from machines.bench.namespace, builtin:msw, sha256 "
+    )
+    machine = rig.tree / "machines/bench.yaml"
+    lines = machine.read_text().splitlines(keepends=True)
+    machine.write_text("".join(x for x in lines if "namespace: msw" not in x))
+    code, checks, _ = _report(capsys, "rig", skip_hardware=True)
+    assert code == 1 and checks["namespace"]["status"] == "fail"
+    assert "name no namespace" in checks["namespace"]["message"]
