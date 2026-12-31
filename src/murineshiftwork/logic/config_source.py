@@ -75,19 +75,23 @@ def host_config_dir(host: Any = None, *, strict: bool = False) -> str:
     ``""`` without a host file or that key.
 
     Raises:
-        ConfigSourceError: ``strict`` and the host file cannot be read (a host file
-            that is not there is no error: the run's bind names it).
+        ConfigSourceError: ``strict`` and the host file is there but cannot be read
+            or does not validate (a host file that is not there is no error: the
+            run's bind names it).
     """
     from msw_plugin_api.interpolate import InterpolationError, interpolate
 
     if host is None:
-        from msw_plugin_api.host import HostConfigError
-        from murineshiftwork.config.host import HostFileError, load_host_file
+        from msw_plugin_api.host import SOURCE_LEGACY, HostConfigError, host_config_path
+        from murineshiftwork.config.host import load_host_file
 
         try:
-            host = load_host_file()
-        except HostFileError:
-            return ""
+            location = host_config_path()
+            # only a missing host file (or the old flat one) is "no host file"; one
+            # that is there but does not validate is reported with its own error
+            if location.source == SOURCE_LEGACY or not location.exists:
+                return ""
+            host = load_host_file(location.path)
         except (HostConfigError, ValueError) as exc:
             if strict:
                 raise ConfigSourceError(str(exc)) from exc
