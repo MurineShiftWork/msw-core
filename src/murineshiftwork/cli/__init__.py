@@ -1,5 +1,6 @@
 import logging
 import sys
+from collections.abc import Sequence
 
 from murineshiftwork.cli.evaluate import evaluate_args_v3
 from murineshiftwork.cli.parser import parse_args
@@ -78,22 +79,61 @@ def _logging_set_up() -> bool:
     )
 
 
+#: removed flags by command (``msw action`` dropped only the Bpod port)
+_REMOVED_BY_COMMAND = {"run": None, "action": ("-b", "--port-bpod")}
+
+
+def _removed_flag(word: str, flags: Sequence[str]) -> str:
+    """The removed flag ``word`` gives, spaced (``-b COM9``), with ``=``
+    (``--port-bpod=COM9``) or glued to its value (``-bCOM9``); ``""`` for none."""
+    if not word.startswith("-"):
+        return ""
+    flag = word.split("=", 1)[0]
+    if flag in flags:
+        return flag
+    if word.startswith("--"):
+        return ""
+    # a short flag glued to its value; the longest first (-ct before -c...)
+    for short in sorted((f for f in flags if not f.startswith("--")), key=len)[::-1]:
+        if word.startswith(short):
+            return short
+    return ""
+
+
 def _refuse_removed_run_flags(args: list) -> None:
-    """``msw run`` with a flag the final command line dropped: one line naming what
-    replaces it (exit 2, as argparse for an unknown option)."""
+    """``msw run`` (and ``msw action``) with a flag the final command line dropped:
+    one line naming what replaces it, exit 2 (as argparse for an unknown option),
+    before the run's banner. ``--host TYPE:URL`` is refused the same way."""
     from murineshiftwork.cli.parser import REMOVED_RUN_FLAGS
 
     words = [str(a) for a in args]
-    if not words or words[0] != "run":
+    if not words or words[0] not in _REMOVED_BY_COMMAND:
         return
-    for word in words[1:]:
-        flag = word.split("=", 1)[0]
-        if flag in REMOVED_RUN_FLAGS:
+    command = words[0]
+    flags = _REMOVED_BY_COMMAND[command] or tuple(REMOVED_RUN_FLAGS)
+    for i, word in enumerate(words[1:], start=1):
+        if word == "--":
+            return
+        flag = _removed_flag(word, flags)
+        if flag:
             print(
-                f"msw run: {flag} was removed; {REMOVED_RUN_FLAGS[flag]}",
+                f"msw {command}: {flag} was removed; {REMOVED_RUN_FLAGS[flag]}",
                 file=sys.stderr,
             )
             sys.exit(2)
+        if command == "run" and word.split("=", 1)[0] == "--host":
+            value = word.split("=", 1)[1] if "=" in word else ""
+            if not value and i + 1 < len(words):
+                value = words[i + 1]
+            if ":" in value:
+                kind = value.split(":", 1)[0].strip().lower() or "TYPE"
+                print(
+                    f"msw run: --host TYPE:URL was removed; give --host {kind} and "
+                    f"services.{kind}.url in the host file (or --host-set "
+                    f"services.{kind}.url=URL)",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
 
 
 def _refusals() -> tuple[type[BaseException], ...]:
