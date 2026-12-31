@@ -129,3 +129,28 @@ def test_no_tree_and_no_files_is_refused(tmp_path: Path, host: Path) -> None:
         config_source()
     with pytest.raises(ConfigSourceError, match="file not found"):
         config_source("", [str(tmp_path / "x.yaml")])
+
+
+def test_a_host_file_that_does_not_validate_is_named_not_taken_as_missing(
+    tmp_path: Path, host: Path
+) -> None:
+    host.write_text(
+        f"schema_version: 3\nmachine: rig-a\npaths:\n  config: {_tree(tmp_path / 't')}\n"
+        "services:\n  camera_agents:\n    cam-a: x\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigSourceError, match="a camera agent is") as exc:
+        config_source()
+    assert "\n" not in str(exc.value)
+    assert "no config" not in str(exc.value)
+    assert host_config_dir() == ""  # the lenient lookup still gives no tree
+
+
+def test_only_a_missing_host_file_is_no_host_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MSW_MACHINE_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert host_config_dir(strict=True) == ""
+    with pytest.raises(ConfigSourceError, match="no config: give the config tree"):
+        config_source()
