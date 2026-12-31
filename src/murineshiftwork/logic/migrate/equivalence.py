@@ -427,13 +427,15 @@ class Equivalence:
         already loaded (a source bundle's), with ``load_reference`` reading the
         files its devices reference; the tree and ``extra_files`` are not read
         then."""
-        from murineshiftwork.config import load_yaml
+        from murineshiftwork.config import Translation, load_yaml
         from murineshiftwork.config.layered import load_layered
         from murineshiftwork.config.resolve import file_reference_loader
 
         self.root = Path(v3_root) if v3_root is not None else None
         self.map = map_data
         self.table = AliasTable(aliases)
+        # the alias table and map a run is translated through: part of its hash
+        self.translation = Translation.of(aliases, map_data)
         self.loaded = (
             loaded
             if loaded is not None
@@ -598,6 +600,7 @@ class Equivalence:
             "known_procedures": self.procedures,
             "machine": machine,
             "claims": self.claims,
+            "translation": self.translation,
         }
         if self.load_reference is not None:
             kw["load_reference"] = self.load_reference

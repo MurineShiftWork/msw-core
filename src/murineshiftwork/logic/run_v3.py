@@ -264,6 +264,8 @@ class V3Config:
     #: the ``run`` a bundle was made for (setup, task, subject, mode); ``None`` when
     #: the config is not a bundle
     bundle_run: dict[str, Any] | None = None
+    #: the bundle read back (``logic.bundle.Bundle``); ``None`` when not a bundle
+    bundle: Any = None
 
     def __init__(
         self,
@@ -388,6 +390,7 @@ class V3Config:
         # a built-in namespace resolves to the spec the bundle carries
         self.bridge.namespaces = bundle.namespaces
         self.bundle_run = bundle.run or {}
+        self.bundle = bundle
         self.state_dirty = None
         return self
 
@@ -635,6 +638,8 @@ def check_run_kw(bridge: Any) -> dict[str, Any]:
         kw["load_reference"] = bridge.load_reference
     if getattr(bridge, "namespaces", None):
         kw["namespaces"] = bridge.namespaces
+    if getattr(bridge, "translation", None) is not None:
+        kw["translation"] = bridge.translation
     return kw
 
 

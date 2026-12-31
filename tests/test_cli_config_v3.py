@@ -430,3 +430,38 @@ def test_a_bundle_that_cannot_be_written_is_refused_in_one_line(
     (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert record.exc_info is None and "\n" not in record.getMessage()
     assert f"{out}: cannot write the bundle" in record.getMessage()
+
+
+def test_a_bundle_run_bundles_again_with_its_namespace(
+    tree: Path, tmp_path: Path
+) -> None:
+    out = _bundle(tree, tmp_path)
+    again = tmp_path / "again.bundle.yaml"
+    run_cli(
+        ["config", "bundle", "-f", str(out), "--setup", "setup-a", "-t", "task-a",
+         "-s", "s001", "-o", str(again)]
+    )  # fmt: skip
+    first = yaml.safe_load(out.read_text(encoding="utf-8"))
+    second = yaml.safe_load(again.read_text(encoding="utf-8"))
+    for part in ("run", "aliases", "namespace", "entries"):
+        assert second[part] == first[part]
+    assert second["source"]["kind"] == "bundle"
+
+
+def test_the_alias_table_is_part_of_the_run_hash(tree: Path) -> None:
+    from murineshiftwork.logic.config_source import config_source
+    from murineshiftwork.logic.run_v3 import V3Config
+
+    combo = {"setup": "setup-a", "subject": "s001", "task": "task-a", "mode": None}
+
+    def payload() -> str:
+        config = V3Config.from_source(config_source(str(tree)))
+        return str(config.bridge.resolution(combo).run.payload_sha256)
+
+    before = payload()
+    aliases = tree / ".msw" / "aliases.yaml"
+    aliases.write_text(
+        aliases.read_text(encoding="utf-8") + "    reward_x: {status: dropped}\n",
+        encoding="utf-8",
+    )
+    assert payload() != before

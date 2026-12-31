@@ -57,6 +57,11 @@ def make_bundle(config: Any, resolution: Any, run: dict[str, Any]) -> dict[str, 
     from murineshiftwork.config.layered_resolve import contributing_files
 
     loaded = config.bridge.loaded
+    carried = getattr(config, "bundle", None)
+    if carried is not None:
+        # a bundle run's bundle is the bundle itself: same entries and rules (the
+        # run was checked against its run), its source and namespace part kept
+        return _rebundle(carried, resolution, run)
     references = referenced_files(loaded)
     outside = [r for r in references if Path(r).is_absolute()]
     if outside:
@@ -86,14 +91,40 @@ def make_bundle(config: Any, resolution: Any, run: dict[str, Any]) -> dict[str, 
     }
     if config.migrate["map"]:
         doc["map"] = _part(Path(config.migrate["map"]).read_bytes())
+    _namespace_part(doc, resolution)
+    doc["entries"] = entries
+    return doc
+
+
+def _rebundle(bundle: Bundle, resolution: Any, run: dict[str, Any]) -> dict[str, Any]:
+    check_run(bundle.run or {}, run)
+    source = resolution.run.source
+    doc: dict[str, Any] = {
+        BUNDLE_VERSION: VERSION,
+        "run": run,
+        "source": {
+            "kind": source.kind,
+            "revision": source.revision,
+            "dirty": source.dirty,
+        },
+        "aliases": _part(bundle.aliases),
+    }
+    if bundle.map_text:
+        doc["map"] = _part(bundle.map_text)
+    _namespace_part(doc, resolution)
+    doc["entries"] = list(bundle.entries)
+    return doc
+
+
+def _namespace_part(doc: dict[str, Any], resolution: Any) -> None:
+    """The namespace part: a built-in spec, or the one a bundle run carried
+    (re-bundled as it is); a spec file is an entry like any referenced file."""
     ns = resolution.run.namespace
-    if ns is not None and ns.source.startswith("builtin:"):
+    if ns is not None and ns.source.startswith(("builtin:", "bundle:")):
         from murineshiftwork.config.frozen import thaw
 
         text = json.dumps(thaw(ns.content), sort_keys=True, ensure_ascii=False)
         doc["namespace"] = {"ref": ns.ref, **_part(text.encode("utf-8"))}
-    doc["entries"] = entries
-    return doc
 
 
 def dump(doc: dict[str, Any]) -> str:
