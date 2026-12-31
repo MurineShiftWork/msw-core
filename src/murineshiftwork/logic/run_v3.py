@@ -540,7 +540,7 @@ class V3Config:
             package={},
             procedure=None,
         )
-        return bound.with_camera_agents(v2_camera_groups(view)), bound
+        return bound.with_camera_agents(v2_camera_groups(view, inline=True)), bound
 
     def bind_setup(
         self,
@@ -1006,7 +1006,7 @@ def _v2_setup(name: str, bound: Any, view: Any, hooks: Mapping[str, Any]) -> Any
     return SetupConfig(
         name=name,
         devices=devices,
-        cameras=bound.with_camera_agents(v2_camera_groups(view)),
+        cameras=bound.with_camera_agents(v2_camera_groups(view, inline=True)),
         camera_failure=failure or "raise",
         calibrations={
             "bpod_valve": calibrations,

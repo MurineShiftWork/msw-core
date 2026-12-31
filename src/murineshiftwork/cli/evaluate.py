@@ -556,7 +556,8 @@ def _resolve_camera_groups(args_dict: dict, setup_config) -> None:
         if (
             group.backend == "rce"
             and group.record == "with_video"
-            and settings.get("config")
+            and isinstance(settings.get("config"), str)
+            and settings["config"]
             and not cli_exists
         ):
             args_dict["config_file_camera"] = settings["config"]
