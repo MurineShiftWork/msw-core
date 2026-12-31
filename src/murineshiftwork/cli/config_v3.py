@@ -619,7 +619,11 @@ def run_config_bundle(
     path = Path(output)
     if path.exists():
         raise ConfigCommandError(f"{path} exists; choose another file")
-    path.write_text(dump(doc), encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dump(doc), encoding="utf-8")
+    except OSError as exc:
+        raise ConfigCommandError(f"{path}: cannot write the bundle: {exc}") from None
     kinds: dict[str, int] = {}
     for entry in doc["entries"]:
         kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
