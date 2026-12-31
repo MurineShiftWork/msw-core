@@ -253,6 +253,10 @@ class V3Config:
     files, the alias table and the map from a command's arguments.
     """
 
+    #: the ``run`` a bundle was made for (setup, task, subject, mode); ``None`` when
+    #: the config is not a bundle
+    bundle_run: dict[str, Any] | None = None
+
     def __init__(
         self,
         root: str | Path | None,
@@ -375,6 +379,7 @@ class V3Config:
         )
         # a built-in namespace resolves to the spec the bundle carries
         self.bridge.namespaces = bundle.namespaces
+        self.bundle_run = bundle.run or {}
         self.state_dirty = None
         return self
 
@@ -418,9 +423,14 @@ class V3Config:
         from murineshiftwork.logic.bind import bind
         from murineshiftwork.logic.migrate.view import RunView, v2_task_settings
 
+        self._check_bundle_run(
+            {"setup": setup, "task": task, "mode": mode}, ("setup", "task", "mode")
+        )
         combo = {"setup": setup, "subject": subject, "task": task, "mode": mode}
         why = self.bridge.skip_reason(combo)
         if why:
+            # a subject the bundle does not hold: name the bundle's run
+            self._check_bundle_run({"subject": subject or None}, ("subject",))
             raise RunV3Error(
                 f"{setup}/{subject}/{task}: {why.replace('tree', 'config')}"
             )
@@ -444,6 +454,11 @@ class V3Config:
             combo, request=request, machine=host.machine
         )
         run = resolution.run
+        # the subject as its key: -s may name its folder or an alias
+        self._check_bundle_run(
+            {"subject": run.subject.name if run.subject is not None else None},
+            ("subject",),
+        )
         _refuse_unmapped(self.bridge.table, task, run)
         # subject state and valve calibrations alike
         state_write, state_from = state_write_target(
@@ -580,6 +595,17 @@ class V3Config:
             host_set=host_set,
             secrets_for=secrets_for,
         )
+
+    def _check_bundle_run(self, asked: dict[str, Any], keys: tuple[str, ...]) -> None:
+        """Refuse a run of a bundle made for another run (one line)."""
+        if self.bundle_run is None:
+            return
+        from murineshiftwork.logic.bundle import BundleError, check_run
+
+        try:
+            check_run(self.bundle_run, asked, keys)
+        except BundleError as exc:
+            raise RunV3Error(str(exc)) from None
 
     def _present(self, task: str, mode: str | None, run: Any) -> Any:
         """v2's rule for which keys a run's settings hold."""

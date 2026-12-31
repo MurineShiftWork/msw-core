@@ -119,6 +119,7 @@ class Bundle:
     map_text: bytes
     source: Any
     namespaces: dict[str, Any] | None = None
+    run: dict[str, Any] | None = None
 
 
 def _checked(doc: dict[str, Any], key: str, where: Path) -> bytes:
@@ -129,6 +130,35 @@ def _checked(doc: dict[str, Any], key: str, where: Path) -> bytes:
     if hashlib.sha256(data).hexdigest() != part.get("sha256"):
         raise BundleError(f"{where}: {key}: text does not match its sha256")
     return data
+
+
+def check_run(
+    bundle_run: dict[str, Any],
+    run: dict[str, Any],
+    keys: tuple[str, ...] = ("setup", "subject", "task", "mode"),
+) -> None:
+    """Refuse a run of a bundle that is not the run it was made for.
+
+    ``bundle_run`` is the bundle's ``run`` (setup, task, the subject key, the mode
+    when one was given); ``run`` is the same for the run asked for, the subject as
+    its key; only ``keys`` are compared. A bundle holds only the files its own run
+    reads, so another setup, subject, task or mode would resolve from a partial
+    config.
+
+    Raises:
+        BundleError: one line naming each part that differs.
+    """
+    wrong = [
+        f"{key} {run.get(key)!r} (bundle: {bundle_run.get(key)!r})"
+        for key in keys
+        if (bundle_run.get(key) or None) != (run.get(key) or None)
+    ]
+    if wrong:
+        raise BundleError(
+            "the bundle was made for another run: "
+            + ", ".join(wrong)
+            + "; make a bundle for this run (msw config bundle)"
+        )
 
 
 def read_bundle(path: Path) -> Bundle:
@@ -158,6 +188,7 @@ def read_bundle(path: Path) -> Bundle:
         aliases=aliases,
         map_text=_checked(doc, "map", path),
         namespaces=namespaces,
+        run=dict(doc.get("run") or {}),
         source=RunSource(
             kind="bundle", revision=source.get("revision"), dirty=source.get("dirty")
         ),
