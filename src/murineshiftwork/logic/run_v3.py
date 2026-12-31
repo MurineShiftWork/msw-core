@@ -75,6 +75,11 @@ class RunV3Error(Exception):
     """The schema 3 run cannot be prepared."""
 
 
+class SeveralNamespacesError(RunV3Error):
+    """The tree's machines and setups name more than one namespace, and a command
+    without a setup was not told which one (``--namespace``)."""
+
+
 @dataclass
 class PreparedRun:
     """A resolved and bound schema 3 run, and the runner's input built from it."""
@@ -1192,7 +1197,8 @@ def tree_namespace(config: V3Config, given: str = "") -> Any:
     path), else the one namespace the tree's machines and setups name.
 
     Raises:
-        RunV3Error: none is named, or several are; one line.
+        RunV3Error: none is named; one line.
+        SeveralNamespacesError: several are named; one line.
         ConfigError: the reference or spec cannot be used.
     """
     from murineshiftwork.config.layered_resolve import owner_namespace
@@ -1238,7 +1244,7 @@ def tree_namespace(config: V3Config, given: str = "") -> Any:
         names = "; ".join(
             f"{spec[sha].label}: {', '.join(owners)}" for sha, owners in found.items()
         )
-        raise RunV3Error(
+        raise SeveralNamespacesError(
             f"the tree names several namespaces ({names}); pass --namespace"
         )
     return next(iter(spec.values()))
