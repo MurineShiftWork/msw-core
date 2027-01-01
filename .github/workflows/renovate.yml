@@ -21,7 +21,7 @@ jobs:
     name: Renovate dependency scan
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # Author PRs as the murineshiftwork-ci App, not GITHUB_TOKEN: a PR opened with
       # GITHUB_TOKEN triggers no other workflow, so CI would not run on it and its
@@ -34,7 +34,7 @@ jobs:
           client-id: ${{ secrets.MURINESHIFTWORK_CI_CLIENT_ID }}
           private-key: ${{ secrets.MURINESHIFTWORK_CI_PRIVATE_KEY }}
 
-      - uses: renovatebot/github-action@v46.1.17
+      - uses: renovatebot/github-action@v48.0.4
         with:
           configurationFile: renovate.json
           token: ${{ steps.app-token.outputs.token }}
