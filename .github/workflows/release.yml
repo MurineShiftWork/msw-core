@@ -24,11 +24,11 @@ jobs:
     name: Build and publish
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: "${{ github.event.inputs.tag || github.ref }}"
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Build
         run: uv build
       - name: Create GitHub release
